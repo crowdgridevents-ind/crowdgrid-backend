@@ -532,6 +532,41 @@ const at = (day, hhmm) => istDateTime(day, hhmm);
         assert.equal(ids.normalise('GSTIN', ' 27aapfu 0939f1zv '), '27AAPFU0939F1ZV');
     });
 
+    await check('Pre-booking: 25% deposit rounded up, balance makes up the rest', () => {
+        const pb = require('../modules/event/prebook.service');
+        assert.deepEqual(pb.split(400, 3), { total: 1200, deposit: 300, balance: 900 });
+        assert.deepEqual(pb.split(99, 1), { total: 99, deposit: 25, balance: 74 }); // 24.75 rounds up to 25
+        assert.deepEqual(pb.split(333, 5), { total: 1665, deposit: 417, balance: 1248 });
+        for (const [price, n] of [[1, 1], [7, 3], [12345, 5]]) {
+            const s = pb.split(price, n);
+            assert.equal(s.deposit + s.balance, s.total);
+        }
+        assert.equal(pb.PREBOOK_MAX, 5);
+        assert.equal(pb.DEPOSIT_SHARE, 0.25);
+    });
+
+    await check('Pre-booking: phase and payment deadline follow the booking opening date', () => {
+        const pb = require('../modules/event/prebook.service');
+        const now = new Date('2026-12-01T06:00:00Z');
+        const opens = new Date('2026-12-05T04:30:00Z');
+        assert.equal(pb.phaseOf({ bookingOpensAt: opens }, now), 'PREBOOK');
+        assert.equal(pb.phaseOf({ bookingOpensAt: opens }, new Date('2026-12-05T04:30:00Z')), 'OPEN'); // opens on the minute
+        assert.equal(pb.phaseOf({}, now), 'OPEN'); // no opening date: on sale as before
+        assert.equal(pb.balanceDueAt({ bookingOpensAt: opens }).toISOString(), '2026-12-07T04:30:00.000Z'); // 48 hours later
+        assert.equal(pb.balanceDueAt({}), null);
+    });
+
+    await check('Pre-booking: the opening date must be in the future, for a paid event, 48 h before it starts', () => {
+        const pb = require('../modules/event/prebook.service');
+        const now = new Date('2026-12-01T06:00:00Z');
+        const startDate = new Date('2026-12-10T12:00:00Z');
+        assert.equal(pb.validateOpening('2026-12-05T04:30:00Z', { ticketPrice: 400, startDate }, now).toISOString(), '2026-12-05T04:30:00.000Z');
+        assert.throws(() => pb.validateOpening('2026-11-30T04:30:00Z', { ticketPrice: 400, startDate }, now), /future/);
+        assert.throws(() => pb.validateOpening('2026-12-05T04:30:00Z', { ticketPrice: 0, startDate }, now), /paid events/);
+        assert.throws(() => pb.validateOpening('2026-12-09T13:00:00Z', { ticketPrice: 400, startDate }, now), /48 hours/);
+        assert.throws(() => pb.validateOpening('not a date', { ticketPrice: 400, startDate }, now), /valid/);
+    });
+
     console.log(`\n${passed} passed, ${failed} failed (today in IST: ${istDate()})`);
     process.exit(failed ? 1 : 0);
 })().catch((err) => {

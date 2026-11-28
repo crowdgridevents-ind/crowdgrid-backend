@@ -1,6 +1,7 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const events = require('./event.service');
+const prebook = require('./prebook.service');
 const { requireAuth, requirePermission } = require('../../middleware/auth');
 
 const router = express.Router();
@@ -30,6 +31,11 @@ router.get('/corporate/mine', requireAuth, async (req, res) => {
     res.json(await events.myCorporateEvents(req.user));
 });
 
+// This account's pre-bookings (paying for them goes through /api/orders: PREBOOK and BALANCE items)
+router.get('/prebookings/mine', requireAuth, async (req, res) => {
+    res.json(await prebook.mine(req.user));
+});
+
 router.get('/', async (req, res) => {
     res.json(await events.list({ kind: req.query.kind && String(req.query.kind) }));
 });
@@ -53,6 +59,10 @@ router.delete('/:id', requireAuth, async (req, res) => {
 
 router.get('/:id/my-tickets', requireAuth, async (req, res) => {
     res.json(await events.myTicketCount(req.params.id, req.user));
+});
+
+router.get('/:id/my-prebooked', requireAuth, async (req, res) => {
+    res.json(await prebook.myCount(req.params.id, req.user));
 });
 
 // Free public events (none today: all public events are paid and go through /api/orders)
