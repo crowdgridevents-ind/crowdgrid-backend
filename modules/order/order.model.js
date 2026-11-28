@@ -11,8 +11,10 @@ const mongoose = require('mongoose');
  */
 const itemSchema = new mongoose.Schema(
     {
-        kind: { type: String, enum: ['LODGING', 'TRANSIT', 'EVENT'], required: true },
-        refId: { type: mongoose.Schema.Types.ObjectId, required: true }, // lodging, route or public event
+        // PREBOOK = 25% deposit for an event's pre-booking (refId: the event)
+        // BALANCE = the remaining 75% of a pre-booking (refId: the pre-booking)
+        kind: { type: String, enum: ['LODGING', 'TRANSIT', 'EVENT', 'PREBOOK', 'BALANCE'], required: true },
+        refId: { type: mongoose.Schema.Types.ObjectId, required: true }, // lodging, route, public event or pre-booking
         input: mongoose.Schema.Types.Mixed, // beds, dates, guest names (lodging only)
         label: String,
         detail: String,
@@ -20,6 +22,7 @@ const itemSchema = new mongoose.Schema(
         status: { type: String, enum: ['PENDING', 'ISSUED', 'FAILED'], default: 'PENDING' },
         error: String,
         passId: { type: mongoose.Schema.Types.ObjectId, ref: 'Pass' },
+        prebookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Prebooking' }, // PREBOOK and BALANCE items
     },
     { _id: true }
 );

@@ -4,6 +4,7 @@ const { gateway } = require('./payment');
 const lodging = require('../lodging/lodging.service');
 const transit = require('../transit/transit.service');
 const events = require('../event/event.service');
+const prebook = require('../event/prebook.service');
 const { Pass } = require('../pass/pass.model');
 const { toClient } = require('../pass/pass.service');
 const audit = require('../audit/audit.service');
@@ -41,6 +42,21 @@ const priceItem = async (raw, user, inCart = null) => {
         const people = groupSize(raw.input?.people, 'tickets');
         const q = await events.quote(refId, user, people);
         return { kind, refId, input: { people }, label: q.label, detail: q.detail, amount: q.amount };
+    }
+    if (kind === 'PREBOOK') {
+        // Several pre-booking lines for one event in the same cart must stay within the limit together
+        const key = `prebook:${refId}`;
+        const already = inCart?.get(key) || 0;
+        const q = await prebook.quote(refId, user, raw.input?.people, { alsoInCart: already });
+        inCart?.set(key, already + q.people);
+        return { kind, refId, input: { people: q.people }, label: q.label, detail: q.detail, amount: q.amount };
+    }
+    if (kind === 'BALANCE') {
+        const key = `balance:${refId}`;
+        if (inCart?.has(key)) throw badRequest('This pre-booking is already in your cart');
+        inCart?.set(key, 1);
+        const q = await prebook.balanceQuote(refId, user);
+        return { kind, refId, input: {}, label: q.label, detail: q.detail, amount: q.amount };
     }
     throw badRequest('Only paid camps, bus passes and event tickets go through checkout');
 };
@@ -82,15 +98,25 @@ const fulfil = async (order, user) => {
         if (item.status !== 'PENDING') continue;
         const paidByOrder = { _id: order._id, amount: item.amount };
         try {
+            if (item.kind === 'PREBOOK') {
+                // The deposit holds seats; the entry ticket comes when the rest is paid
+                const res = await prebook.create(item.refId, user, { paidByOrder, people: item.input?.people });
+                item.status = 'ISSUED';
+                item.prebookingId = res.prebooking._id;
+                continue;
+            }
             const res =
                 item.kind === 'LODGING'
                     ? await lodging.book(item.refId, user, item.input || {}, { paidByOrder })
                     : item.kind === 'EVENT'
                       ? await events.register(item.refId, user, { paidByOrder, people: item.input?.people })
-                      : await transit.boardingPass(item.refId, user, { paidByOrder, people: item.input?.people, date: item.input?.date });
+                      : item.kind === 'BALANCE'
+                        ? await prebook.confirm(item.refId, user, { paidByOrder })
+                        : await transit.boardingPass(item.refId, user, { paidByOrder, people: item.input?.people, date: item.input?.date });
             if (res.existing) throw new Error('You already had a pass for this today');
             item.status = 'ISSUED';
             item.passId = res.pass._id;
+            if (item.kind === 'BALANCE') item.prebookingId = item.refId;
         } catch (err) {
             item.status = 'FAILED';
             item.error = err.message;
@@ -254,7 +280,14 @@ const sweep = async (now = new Date()) => {
         }
     }
     refunds += await require('../pass/cancel.service').retryPassRefunds();
-    return { expired: expired.modifiedCount, unstuck: stuck.modifiedCount, finished, refunds };
+    // Pre-bookings whose 48-hour payment window has closed: release the seats (the deposit is kept)
+    let lapsed = 0;
+    try {
+        lapsed = await prebook.lapseDue(now);
+    } catch (e) {
+        console.error(`[prebook] lapse sweep failed: ${e.message}`);
+    }
+    return { expired: expired.modifiedCount, unstuck: stuck.modifiedCount, finished, refunds, lapsed };
 };
 
 module.exports = { create, pay, get, mine, cancel, sweep, ORDER_TTL_MIN, STUCK_PAYMENT_MIN };

@@ -43,6 +43,8 @@ const eventSchema = new mongoose.Schema(
         pincode: { type: String, match: [/^\d{6}$/, 'Pincode must be 6 digits'] },
         location: { _id: false, lat: { type: Number, min: -90, max: 90 }, lng: { type: Number, min: -180, max: 180 } },
         ticketPrice: { type: Number, min: 0 }, // rupees per person
+        // Optional: tickets go on sale at this time; before it, only pre-booking (25% now) is open (prebook.service.js)
+        bookingOpensAt: { type: Date },
         minAge: { type: Number, min: 0, max: 100 },
         hostName: { type: String, maxlength: 80 },
         contactCountryCode: { type: String, match: [/^\d{1,4}$/, 'Country code must be digits'] },

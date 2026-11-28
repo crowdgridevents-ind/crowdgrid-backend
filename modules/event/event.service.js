@@ -13,6 +13,14 @@ const audit = require('../audit/audit.service');
 const { HttpError, badRequest, forbidden, notFound, conflict } = require('../../utils/httpError');
 const realtime = require('../../utils/realtime');
 const v = require('../../utils/validate');
+const prebook = require('./prebook.service');
+
+/** While an event is in its pre-booking phase, tickets cannot be bought outright. */
+const assertOnSale = (event) => {
+    if (prebook.phaseOf(event) === 'PREBOOK') {
+        throw badRequest(`Tickets go on sale on ${prebook.istDate(event.bookingOpensAt)}. Until then you can pre-book by paying 25% now.`);
+    }
+};
 
 const findEvent = async (idOrSlug, projection) => {
     const query = mongoose.isValidObjectId(idOrSlug) ? { _id: idOrSlug } : { slug: String(idOrSlug).toLowerCase() };
@@ -93,7 +101,17 @@ const registeredCount = async (event) => {
 
 const get = async (idOrSlug) => {
     const event = (await findEvent(idOrSlug)).toObject();
-    return { ...event, registered: await registeredCount(event) };
+    const out = { ...event, registered: await registeredCount(event) };
+    if (event.kind === 'PUBLIC' && event.bookingOpensAt) {
+        out.prebook = {
+            phase: prebook.phaseOf(event),
+            depositShare: prebook.DEPOSIT_SHARE,
+            maxPerAccount: prebook.PREBOOK_MAX,
+            payWindowHours: prebook.PAY_WINDOW_HOURS,
+            balanceDueAt: prebook.balanceDueAt(event),
+        };
+    }
+    return out;
 };
 
 const slugify = (s) =>
@@ -209,6 +227,10 @@ const create = async (body, user) => {
             data.organiserName = org;
             data.organiserVerified = true;
         }
+    }
+    if (data.kind === 'PUBLIC') {
+        const opens = body?.bookingOpensAt;
+        if (opens !== undefined && opens !== null && opens !== '') data.bookingOpensAt = prebook.validateOpening(opens, data);
     }
     const event = await Event.create(data);
     const out = event.toObject();
@@ -470,7 +492,27 @@ const update = async (id, body, user) => {
     if (data.capacity !== undefined && Number(data.capacity) < event.attendeesCount) {
         throw badRequest(`Capacity cannot be below the ${event.attendeesCount} people already registered`);
     }
+    // "Booking opens" date: '' or null clears it. Once anyone has pre-booked, it is fixed,
+    // because pre-bookers were promised that date and the 48-hour window after it.
+    let unsetOpening = false;
+    if (event.kind === 'PUBLIC' && body && 'bookingOpensAt' in body) {
+        const raw = body.bookingOpensAt;
+        const next = raw === '' || raw === null ? null : new Date(raw);
+        const same = (next ? next.getTime() : null) === (event.bookingOpensAt ? event.bookingOpensAt.getTime() : null);
+        if (!same) {
+            if (await prebook.hasAny(event._id)) throw badRequest('People have already pre-booked this event, so the booking opening date cannot change');
+            if (next) data.bookingOpensAt = prebook.validateOpening(raw, { ticketPrice: data.ticketPrice ?? event.ticketPrice, startDate: data.startDate ?? event.startDate });
+            else unsetOpening = true;
+        }
+    } else if (event.kind === 'PUBLIC' && event.bookingOpensAt && (data.startDate || data.ticketPrice !== undefined)) {
+        // Moving the event or making it free must still leave a valid pre-booking window
+        if (Number(data.ticketPrice ?? event.ticketPrice) <= 0 && (await prebook.hasAny(event._id))) {
+            throw badRequest('People have pre-booked this event, so it cannot be made free');
+        }
+        if (prebook.phaseOf(event) === 'PREBOOK') prebook.validateOpening(event.bookingOpensAt, { ticketPrice: data.ticketPrice ?? event.ticketPrice, startDate: data.startDate ?? event.startDate });
+    }
     event.set(data);
+    if (unsetOpening) event.bookingOpensAt = undefined;
     await event.save();
     const out = event.toObject();
     delete out.accessCode;
@@ -494,7 +536,8 @@ const archive = async (id, user) => {
  * the same moment cannot both take the same slot (unique index on dedupeKey).
  */
 const myTickets = async (eventId, userId) => {
-    const passes = await Pass.find({ type: 'PUBLIC', eventId, userId }).select('status details.people').lean();
+    // Tickets that came from a pre-booking have their own limit (prebook.service.js), so they are not counted here
+    const passes = await Pass.find({ type: 'PUBLIC', eventId, userId, 'details.prebookingId': { $exists: false } }).select('status details.people').lean();
     const held = passes.filter((p) => p.status !== 'CANCELLED').reduce((n, p) => n + (p.details?.people || 1), 0);
     return { held, bookings: passes.length, left: Math.max(0, MAX_PER_ACCOUNT - held) };
 };
@@ -510,6 +553,7 @@ const quote = async (eventId, user, people = 1) => {
     const event = await findEvent(eventId);
     if (event.kind !== 'PUBLIC' || event.status !== 'ACTIVE') throw badRequest('Tickets are only sold for public events');
     if (event.endDate < new Date()) throw badRequest('This event has already ended');
+    assertOnSale(event);
     const left = event.capacity - (event.attendeesCount || 0);
     if (left <= 0) throw conflict('Sorry, this event is full');
     if (people > left) throw conflict(`Only ${left} ${left === 1 ? 'place is' : 'places are'} left`);
@@ -533,6 +577,7 @@ const register = async (eventId, user, { paidByOrder = null, people = 1 } = {}) 
     if (event.kind !== 'PUBLIC') throw badRequest('Registration is only for public events');
     if (event.status !== 'ACTIVE') throw badRequest('This event is no longer open for registration');
     if (event.endDate < new Date()) throw badRequest('This event has already ended');
+    assertOnSale(event);
     if ((event.ticketPrice || 0) > 0 && !paidByOrder) {
         throw new HttpError(402, `Tickets cost ₹${event.ticketPrice}. Add the event to your cart and pay at checkout.`);
     }
@@ -593,17 +638,36 @@ const hostedEvents = async (user) => {
                 sold: { $sum: { $cond: [{ $ne: ['$status', 'CANCELLED'] }, { $ifNull: ['$details.people', 1] }, 0] } },
                 checkedIn: { $sum: { $cond: [{ $eq: ['$status', 'REDEEMED'] }, { $ifNull: ['$details.people', 1] }, 0] } },
                 // cancelled tickets: the part of the price that was NOT refunded is still revenue
-                keptOnCancel: { $sum: { $cond: [{ $eq: ['$status', 'CANCELLED'] }, { $subtract: [{ $ifNull: ['$details.paid', 0] }, { $ifNull: ['$refund.amount', 0] }] }, 0] } },
+                // (a pre-booked ticket's 25% deposit is never refunded, so it is kept too)
+                keptOnCancel: {
+                    $sum: {
+                        $cond: [
+                            { $eq: ['$status', 'CANCELLED'] },
+                            { $subtract: [{ $add: [{ $ifNull: ['$details.paid', 0] }, { $ifNull: ['$details.deposit', 0] }] }, { $ifNull: ['$refund.amount', 0] }] },
+                            0,
+                        ],
+                    },
+                },
                 refunded: { $sum: { $ifNull: ['$refund.amount', 0] } },
             },
         },
     ]);
     const byEvent = new Map(counts.map((c) => [String(c._id), c]));
+    const pre = await prebook.statsFor(events.map((e) => e._id));
     return events.map((e) => {
         const c = byEvent.get(String(e._id));
+        const p = pre.get(String(e._id));
         // Tickets are booked online only: every place taken is a pass in someone's passbook
         const sold = c?.sold || 0;
-        return { ...e, ticketsSold: sold, checkedIn: c?.checkedIn || 0, refunded: c?.refunded || 0, revenue: sold * (e.ticketPrice || 0) + (c?.keptOnCancel || 0) };
+        return {
+            ...e,
+            ticketsSold: sold,
+            checkedIn: c?.checkedIn || 0,
+            refunded: c?.refunded || 0,
+            // deposits of pre-bookings that are not full tickets yet (held) or never will be (lapsed) are revenue too
+            revenue: sold * (e.ticketPrice || 0) + (c?.keptOnCancel || 0) + (p?.openDeposits || 0),
+            ...(p || e.bookingOpensAt ? { prebooked: { held: p?.held || 0, confirmed: p?.confirmed || 0, lapsed: p?.lapsed || 0 }, bookingPhase: prebook.phaseOf(e) } : {}),
+        };
     });
 };
 
@@ -669,6 +733,7 @@ const myTicketCount = async (eventId, user) => {
 module.exports = {
     quote,
     myTicketCount,
+    assertOnSale,
     register,
     hostedEvents,
     findEvent, list, get, create, update, archive,

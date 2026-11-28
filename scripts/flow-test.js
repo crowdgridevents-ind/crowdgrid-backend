@@ -51,6 +51,7 @@ async function main() {
     let me;
     let savedLanes; // lane statuses before the route checks, put back afterwards
     let hostedId;
+    let prebookId; // the pre-booking test event
     let freeId;
     const groupIds = []; // events created by the group-ticket checks
     let finished = false; // false if a step threw before the end
@@ -426,6 +427,68 @@ async function main() {
         const hosted = await events.hostedEvents(host);
         const mineHosted = hosted.find((e) => String(e._id) === String(hostedId));
         check('Host dashboard shows tickets sold and revenue', mineHosted?.ticketsSold === 1 && mineHosted?.revenue === 99);
+
+        {
+            // ---- 7a. Pre-booking: 25% now, the rest within 48 hours of booking opening, at most 5 per account ----
+            const prebook = require('../modules/event/prebook.service');
+            const Prebooking = require('../modules/event/prebook.model');
+            const preStart = new Date(Date.now() + 10 * 864e5);
+            const preBase = { ...base, title: 'Flow test pre-booked concert', ticketPrice: 400, capacity: 20, startDate: preStart, endDate: new Date(preStart.getTime() + 2 * 3600e3) };
+            const soon = new Date(Date.now() + 3600e3);
+            await expectError('Pre-booking needs a paid event', () => events.create({ ...preBase, ticketPrice: 0, bookingOpensAt: soon }, host), 400, /paid events/i);
+            await expectError('The booking opening date must be in the future', () => events.create({ ...preBase, bookingOpensAt: new Date(Date.now() - 3600e3) }, host), 400, /future/i);
+            await expectError('Booking must open at least 48 hours before the event', () => events.create({ ...preBase, bookingOpensAt: new Date(preStart.getTime() - 24 * 3600e3) }, host), 400, /48 hours/i);
+            const pre = await events.create({ ...preBase, bookingOpensAt: soon }, host);
+            prebookId = pre._id;
+            const shown = await events.get(pre._id);
+            check('A host can set a booking opening date; the event shows it is in pre-booking', shown.bookingOpensAt && shown.prebook?.phase === 'PREBOOK' && shown.prebook?.maxPerAccount === 5);
+            await expectError('Before booking opens, tickets cannot be bought outright', () => orders.create(user, [{ kind: 'EVENT', refId: String(pre._id) }]), 400, /go on sale/i);
+            await expectError('Pre-booking 6 tickets is refused', () => orders.create(user, [{ kind: 'PREBOOK', refId: String(pre._id), input: { people: 6 } }]), 400, /1 to 5/);
+            const card = { method: 'CARD', cardNumber: '4242424242424242', expiry: '12/30', cvv: '123' };
+            const dOrder = await orders.create(user, [{ kind: 'PREBOOK', refId: String(pre._id), input: { people: 3 } }]);
+            check('Pre-booking 3 tickets at ₹400 charges 25%: ₹300', dOrder.total === 300, `₹${dOrder.total}`);
+            const dPaid = await orders.pay(dOrder._id, user, card);
+            const firstPre = dPaid.items[0].prebookingId;
+            check('Paying the deposit holds the seats but issues no entry QR yet', dPaid.status === 'PAID' && dPaid.items[0].status === 'ISSUED' && firstPre && dPaid.passes.length === 0);
+            check('Pre-booked seats count against the event capacity', (await Event.findById(pre._id).lean()).attendeesCount === 3);
+            await expectError('A 4th to 6th pre-booked ticket is refused (5 per account)', () => orders.create(user, [{ kind: 'PREBOOK', refId: String(pre._id), input: { people: 3 } }]), 409, /2 more/);
+            await expectError('Two cart lines cannot get round the limit together', () => orders.create(user, [{ kind: 'PREBOOK', refId: String(pre._id), input: { people: 1 } }, { kind: 'PREBOOK', refId: String(pre._id), input: { people: 2 } }]), 409, /pre-book/i);
+            const d2 = await orders.pay((await orders.create(user, [{ kind: 'PREBOOK', refId: String(pre._id), input: { people: 2 } }]))._id, user, card);
+            const secondPre = d2.items[0].prebookingId;
+            check('A second pre-booking up to the limit of 5 works', d2.status === 'PAID' && !!secondPre, `₹${d2.total}`);
+            await expectError('The opening date cannot change once people have pre-booked', () => events.update(pre._id, { bookingOpensAt: new Date(Date.now() + 2 * 3600e3) }, host), 400, /cannot change/i);
+            await expectError('The rest cannot be paid before booking opens', () => orders.create(user, [{ kind: 'BALANCE', refId: String(firstPre) }]), 400, /once booking opens/i);
+            const myPre = (await prebook.mine(user)).filter((p) => String(p.event?._id) === String(pre._id));
+            check('The pilgrim sees both pre-bookings, waiting for booking to open', myPre.length === 2 && myPre.every((p) => p.status === 'HELD' && !p.canPayBalance && p.waitingReason));
+            let dash = (await events.hostedEvents(host)).find((e) => String(e._id) === String(pre._id));
+            check('Host dashboard shows 5 pre-booked and the ₹500 in deposits', dash?.prebooked?.held === 5 && dash?.revenue === 500 && dash?.bookingPhase === 'PREBOOK', `${dash?.prebooked?.held} held, ₹${dash?.revenue}`);
+
+            // Booking opens (moved into the past directly, as if time had passed)
+            await Event.updateOne({ _id: pre._id }, { $set: { bookingOpensAt: new Date(Date.now() - 60e3) } });
+            const outright = await orders.create(user, [{ kind: 'EVENT', refId: String(pre._id), input: { people: 1 } }]);
+            check('Once booking opens, normal tickets go on sale (separate from the pre-booking limit)', outright.total === 400);
+            await orders.cancel(outright._id, user);
+            await expectError('Pre-booking closes once booking opens', () => orders.create(user, [{ kind: 'PREBOOK', refId: String(pre._id), input: { people: 1 } }]), 400, /closed/i);
+            const bOrder = await orders.create(user, [{ kind: 'BALANCE', refId: String(firstPre) }]);
+            check('The rest of the first pre-booking is 75%: ₹900', bOrder.total === 900, `₹${bOrder.total}`);
+            await expectError('The same pre-booking cannot be in the cart twice', () => orders.create(user, [{ kind: 'BALANCE', refId: String(firstPre) }, { kind: 'BALANCE', refId: String(firstPre) }]), 400, /already in your cart/i);
+            const bPaid = await orders.pay(bOrder._id, user, card);
+            const ticket = bPaid.passes[0];
+            check('Paying the rest issues the entry ticket for all 3 people', bPaid.status === 'PAID' && ticket?.type === 'PUBLIC' && ticket?.details?.people === 3 && !!ticket?.qr);
+            check('The pre-booking is now confirmed', (await Prebooking.findById(firstPre).lean()).status === 'CONFIRMED');
+            await expectError('The rest cannot be paid twice', () => orders.create(user, [{ kind: 'BALANCE', refId: String(firstPre) }]), 400, /already paid/i);
+            check('Confirmed pre-booked tickets do not use up the normal ticket limit', (await events.myTicketCount(pre._id, user)).held === 0);
+            check('Paying the rest did not count the seats twice', (await Event.findById(pre._id).lean()).attendeesCount === 5);
+
+            // 48 hours pass without the second pre-booking being paid
+            await Event.updateOne({ _id: pre._id }, { $set: { bookingOpensAt: new Date(Date.now() - 49 * 3600e3) } });
+            const lapsedCount = await prebook.lapseDue();
+            check('After 48 hours an unpaid pre-booking lapses', lapsedCount >= 1 && (await Prebooking.findById(secondPre).lean()).status === 'LAPSED');
+            check('Its seats go back on sale', (await Event.findById(pre._id).lean()).attendeesCount === 3);
+            await expectError('A lapsed pre-booking cannot be paid', () => orders.create(user, [{ kind: 'BALANCE', refId: String(secondPre) }]), 400, /lapsed/i);
+            dash = (await events.hostedEvents(host)).find((e) => String(e._id) === String(pre._id));
+            check('Host revenue: 3 full tickets (₹1200) plus the kept ₹200 deposit', dash?.ticketsSold === 3 && dash?.revenue === 1400 && dash?.prebooked?.lapsed === 2, `₹${dash?.revenue}`);
+        }
         const { hasPermission } = require('../config/roles');
         check('The District Control Room manages neither public nor campus events', !hasPermission('AUTHORITY', 'event:create:public') && !hasPermission('AUTHORITY', 'event:create:corporate'));
         check('Admins and hosts cannot book (they use their own dashboards)', ['SUPER_ADMIN', 'AUTHORITY', 'CORPORATE_ADMIN', 'NGO_ADMIN', 'VOLUNTEER'].every((r) => !hasPermission(r, 'booking:create')) && hasPermission('USER', 'booking:create'));
@@ -1260,6 +1323,11 @@ async function main() {
         if (hostedId) {
             await Pass.deleteMany({ eventId: hostedId });
             await Event.deleteOne({ _id: hostedId });
+        }
+        if (prebookId) {
+            await require('../modules/event/prebook.model').deleteMany({ eventId: prebookId });
+            await Pass.deleteMany({ eventId: prebookId });
+            await Event.deleteOne({ _id: prebookId });
         }
         await mongoose.disconnect();
         if (!finished) console.log('\nStopped early: a step threw an error (shown below). Test data cleaned up.');
