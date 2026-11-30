@@ -1,4 +1,6 @@
 const crypto = require('crypto');
+const rzp = require('./razorpay');
+const { HttpError } = require('../../utils/httpError');
 
 /**
  * Payment gateway layer.
@@ -62,8 +64,38 @@ const simulated = {
     },
 };
 
-const providers = { SIMULATED: simulated };
+/**
+ * Razorpay: the customer pays in Razorpay Checkout in the browser, so there is no charge() here;
+ * order.service.js creates the Razorpay order and checks the payment (startPayment, pay, webhook).
+ * Refunds go back to the original payment (reference = Razorpay payment id, pay_...).
+ */
+const razorpay = {
+    name: 'RAZORPAY',
+    async charge() {
+        return fail('Pay in the Razorpay window');
+    },
+    async refund({ amount, reference, idempotencyKey }) {
+        // Orders paid before Razorpay was switched on (simulated, or ₹0) have nothing real to refund
+        if (!/^pay_/.test(String(reference || ''))) return simulated.refund({ amount });
+        const r = await rzp.refund(reference, amount, idempotencyKey);
+        return { ok: true, reference: r.id, amount };
+    },
+};
 
-const gateway = () => providers[process.env.PAYMENT_PROVIDER || 'SIMULATED'] || simulated;
+const providers = { SIMULATED: simulated, RAZORPAY: razorpay };
 
-module.exports = { gateway, luhnOk };
+/**
+ * PAYMENT_PROVIDER picks the gateway. Left unset, Razorpay is used as soon as its keys are set,
+ * otherwise the simulated demo gateway. Asking for Razorpay without keys never falls back to the
+ * demo (which would hand out tickets for free): payments stop with a clear error instead.
+ */
+const providerName = () => (process.env.PAYMENT_PROVIDER || (rzp.configured() ? 'RAZORPAY' : 'SIMULATED')).toUpperCase();
+const gateway = () => {
+    const name = providerName();
+    if (name === 'RAZORPAY' && !rzp.configured()) {
+        throw new HttpError(503, 'Online payments are not set up yet (Razorpay keys missing). Please try again later.');
+    }
+    return providers[name] || simulated;
+};
+
+module.exports = { gateway, providerName, luhnOk };

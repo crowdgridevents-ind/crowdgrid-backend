@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Order = require('./order.model');
-const { gateway } = require('./payment');
+const { gateway, providerName } = require('./payment');
+const rzp = require('./razorpay');
 const lodging = require('../lodging/lodging.service');
 const transit = require('../transit/transit.service');
 const events = require('../event/event.service');
@@ -149,6 +150,8 @@ const fulfil = async (order, user) => {
  */
 const pay = async (orderId, user, body = {}) => {
     const order = await findMine(orderId, user);
+    // Real payments: the customer has already paid in Razorpay Checkout; check it and finish
+    if (order.total > 0 && providerName() === 'RAZORPAY') return payWithRazorpay(order, user, body);
     const now = new Date();
     if (order.status === 'PENDING' && order.expiresAt && order.expiresAt <= now) {
         await Order.updateOne({ _id: order._id, status: 'PENDING' }, { $set: { status: 'CANCELLED', 'payment.lastError': 'Expired before payment' } });
@@ -182,12 +185,26 @@ const pay = async (orderId, user, body = {}) => {
         await Order.updateOne({ _id: locked._id }, { $set: { status: 'PENDING', 'payment.lastError': result.message } });
         throw new HttpError(402, result.message);
     }
+    return markPaidAndFulfil(locked, user, result, method, locked.total === 0 ? 'NONE' : gateway().name);
+};
 
+/**
+ * Money is in: record it, then issue the passes (refunding any item that can no longer be issued).
+ * Shared by the demo gateway, Razorpay Checkout, Razorpay webhooks and the reconcile sweep.
+ */
+const markPaidAndFulfil = async (locked, user, result, method, provider) => {
     // Save "PAID" the moment the charge succeeds, before issuing passes: if anything after this fails,
     // the order can never drop back to unpaid (the 5-minute sweep only resets orders without paidAt).
     locked.status = 'PAID';
-    locked.payment = { provider: locked.total === 0 ? 'NONE' : gateway().name, method, account: result.account, reference: result.reference, paidAt: new Date() };
-    await Order.updateOne({ _id: locked._id }, { $set: { status: 'PAID', payment: locked.payment } });
+    locked.payment = {
+        provider,
+        ...(locked.payment?.gatewayOrderId ? { gatewayOrderId: locked.payment.gatewayOrderId } : {}),
+        method,
+        account: result.account,
+        reference: result.reference,
+        paidAt: new Date(),
+    };
+    await Order.updateOne({ _id: locked._id }, { $set: { status: 'PAID', payment: locked.payment }, $unset: { processingAt: 1 } });
     try {
         await fulfil(locked, user);
     } finally {
@@ -204,6 +221,172 @@ const pay = async (orderId, user, body = {}) => {
     realtime.notify('control', 'sales', { orderId: String(locked._id) });
     const passes = await Pass.find({ _id: { $in: locked.items.map((i) => i.passId).filter(Boolean) } });
     return toView(locked, passes);
+};
+
+/* ------------------------------------------------------------------ Razorpay */
+
+/** What the checkout page needs: which gateway is on, and Razorpay's public key id. */
+const paymentConfig = () => {
+    const provider = providerName();
+    if (provider !== 'RAZORPAY') return { provider: 'SIMULATED' };
+    return { provider, ready: rzp.configured(), keyId: rzp.keyId(), testMode: rzp.isTestMode() };
+};
+
+const ownerOf = async (order) => {
+    const owner = await User.findById(order.userId).select('name role countryCode phone email providerId').lean();
+    return owner && { ...owner, id: String(owner._id) };
+};
+
+/**
+ * Step 1 of a Razorpay payment: a Razorpay order for this CrowdGrid order (created once, reused if
+ * the person reopens Checkout), and what the browser needs to open Checkout with it.
+ */
+const startPayment = async (orderId, user) => {
+    gateway(); // 503 if Razorpay is chosen but its keys are missing
+    if (providerName() !== 'RAZORPAY') throw badRequest('Online payment is not switched on');
+    const order = await findMine(orderId, user);
+    if (order.status === 'PAID') throw conflict('This order is already paid');
+    if (order.status !== 'PENDING' || (order.expiresAt && order.expiresAt <= new Date())) {
+        throw new HttpError(410, `This order expired after ${ORDER_TTL_MIN} minutes without payment. Please check out again so prices and places are rechecked.`);
+    }
+    if (!(order.total > 0)) throw badRequest('Nothing to pay');
+    let gatewayOrderId = order.payment?.gatewayOrderId;
+    if (!gatewayOrderId) {
+        const created = await rzp.createOrder({ amount: order.total, receipt: String(order._id), notes: { crowdgridOrderId: String(order._id) } });
+        // Two tabs at once: keep whichever Razorpay order was saved first
+        const saved = await Order.findOneAndUpdate(
+            { _id: order._id, 'payment.gatewayOrderId': { $exists: false } },
+            { $set: { 'payment.gatewayOrderId': created.id, 'payment.provider': 'RAZORPAY' } },
+            { returnDocument: 'after' }
+        );
+        gatewayOrderId = saved ? created.id : (await Order.findById(order._id, 'payment.gatewayOrderId').lean()).payment.gatewayOrderId;
+    }
+    const contact = user.phone ? `+${user.countryCode || '91'}${user.phone}` : undefined;
+    return {
+        keyId: rzp.keyId(),
+        gatewayOrderId,
+        amount: rzp.paise(order.total),
+        currency: 'INR',
+        name: 'CrowdGrid',
+        description: order.items.map((i) => i.label).join(', ').slice(0, 250),
+        prefill: { name: user.name, ...(contact ? { contact } : {}), ...(user.email ? { email: user.email } : {}) },
+        expiresAt: order.expiresAt,
+    };
+};
+
+/** Asks Razorpay whether `paymentId` really paid this order in full; captures it if it was only authorised. */
+const confirmRazorpay = async (order, paymentId) => {
+    let p = await rzp.fetchPayment(paymentId);
+    if (p.order_id !== order.payment?.gatewayOrderId) return { ok: false, message: 'This payment belongs to a different order' };
+    if (p.currency !== 'INR' || p.amount !== rzp.paise(order.total)) return { ok: false, message: 'The amount paid does not match the order' };
+    if (p.status === 'authorized') p = await rzp.capture(p.id, order.total);
+    if (p.status !== 'captured') return { ok: false, message: p.error_description || 'The payment did not go through' };
+    return { ok: true, ...rzp.describe(p), reference: p.id };
+};
+
+/**
+ * Finishes an order Razorpay says was paid. Called from the browser (after Checkout), the webhook
+ * and the sweep, possibly at the same moment: the switch to PROCESSING is atomic, so only one of
+ * them records the payment and issues passes. An order that had already expired is still honoured
+ * (the money was taken); items that can no longer be issued are refunded as usual.
+ */
+const completeRazorpay = async (orderId, paymentId, user) => {
+    const locked = await Order.findOneAndUpdate(
+        { _id: orderId, status: { $in: ['PENDING', 'CANCELLED'] }, 'payment.paidAt': { $exists: false } },
+        { $set: { status: 'PROCESSING', processingAt: new Date() } },
+        { returnDocument: 'after' }
+    );
+    if (!locked) {
+        const current = await Order.findById(orderId);
+        if (current?.status === 'PAID') {
+            const passes = await Pass.find({ _id: { $in: current.items.map((i) => i.passId).filter(Boolean) } });
+            return toView(current, passes); // already finished (by the webhook, say): same receipt
+        }
+        throw conflict('This payment is already being confirmed. Your passes will be in your passbook in a minute.');
+    }
+    let result;
+    try {
+        result = await confirmRazorpay(locked, paymentId);
+    } catch (err) {
+        await Order.updateOne({ _id: locked._id, status: 'PROCESSING' }, { $set: { status: 'PENDING', 'payment.lastError': err.message }, $unset: { processingAt: 1 } });
+        throw new HttpError(502, 'Could not reach Razorpay to confirm the payment. If money was taken, your booking is confirmed automatically within a few minutes, or refunded.');
+    }
+    if (!result.ok) {
+        await Order.updateOne({ _id: locked._id, status: 'PROCESSING' }, { $set: { status: 'PENDING', 'payment.lastError': result.message }, $unset: { processingAt: 1 } });
+        throw new HttpError(402, result.message);
+    }
+    return markPaidAndFulfil(locked, user, result, result.method, 'RAZORPAY');
+};
+
+/** Step 2: the browser sends what Checkout returned; only a valid signature is trusted. */
+const payWithRazorpay = async (order, user, body) => {
+    gateway(); // 503 if keys are missing
+    if (order.status === 'PAID') return get(order._id, user);
+    const paymentId = String(body.razorpay_payment_id || '');
+    const gatewayOrderId = order.payment?.gatewayOrderId;
+    const valid = gatewayOrderId && body.razorpay_order_id === gatewayOrderId && rzp.verifyCheckout({ gatewayOrderId, paymentId, signature: body.razorpay_signature });
+    if (!valid) throw new HttpError(402, 'We could not verify this payment. If money was taken, it is confirmed or refunded automatically within a few minutes.');
+    return completeRazorpay(order._id, paymentId, user);
+};
+
+/**
+ * Razorpay webhook (payment.captured / payment.authorized / order.paid). Covers a person who paid
+ * and then closed the tab, or lost signal, before the browser could report back.
+ */
+const handleWebhook = async (rawBody, signature) => {
+    if (!rzp.verifyWebhook(rawBody, signature)) throw new HttpError(400, 'Invalid webhook signature');
+    let event;
+    try {
+        event = JSON.parse(Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody));
+    } catch {
+        throw new HttpError(400, 'Invalid webhook body');
+    }
+    if (!['payment.captured', 'payment.authorized', 'order.paid'].includes(event.event)) return { ok: true, ignored: event.event };
+    const p = event.payload?.payment?.entity;
+    if (!p?.id || !p?.order_id) return { ok: true, ignored: 'no payment' };
+    const order = await Order.findOne({ 'payment.gatewayOrderId': p.order_id });
+    if (!order || order.status === 'PAID') return { ok: true }; // not ours, or already done (Razorpay auto-refunds a second payment on a paid order)
+    const owner = await ownerOf(order);
+    if (!owner) return { ok: true, ignored: 'no owner' };
+    try {
+        await completeRazorpay(order._id, p.id, owner);
+    } catch (err) {
+        if (err.status === 409) return { ok: true }; // the browser is finishing it right now
+        throw err; // Razorpay retries the webhook
+    }
+    return { ok: true };
+};
+
+/**
+ * Safety net for when neither the browser nor a webhook reported a payment: orders that opened
+ * Razorpay Checkout but never finished are checked with Razorpay (once an hour, for a day).
+ */
+const reconcileRazorpay = async (now = new Date()) => {
+    if (providerName() !== 'RAZORPAY' || !rzp.configured()) return 0;
+    const candidates = await Order.find({
+        status: { $in: ['PENDING', 'CANCELLED'] },
+        'payment.gatewayOrderId': { $exists: true },
+        'payment.paidAt': { $exists: false },
+        createdAt: { $lte: new Date(now - 20 * 60000), $gte: new Date(now - 24 * 3600000) },
+        $or: [{ 'payment.reconciledAt': { $exists: false } }, { 'payment.reconciledAt': { $lte: new Date(now - 3600000) } }],
+    })
+        .limit(20)
+        .lean();
+    let done = 0;
+    for (const order of candidates) {
+        await Order.updateOne({ _id: order._id }, { $set: { 'payment.reconciledAt': now } });
+        try {
+            const paid = (await rzp.orderPayments(order.payment.gatewayOrderId)).find((p) => p.status === 'captured' || p.status === 'authorized');
+            if (!paid) continue;
+            const owner = await ownerOf(order);
+            if (!owner) continue;
+            await completeRazorpay(order._id, paid.id, owner);
+            done += 1;
+        } catch (e) {
+            console.error(`[razorpay] reconcile of order ${order._id} failed: ${e.message}`);
+        }
+    }
+    return done;
 };
 
 const get = async (orderId, user) => {
@@ -280,6 +463,13 @@ const sweep = async (now = new Date()) => {
         }
     }
     refunds += await require('../pass/cancel.service').retryPassRefunds();
+    // Razorpay payments nobody reported back (tab closed, no webhook): ask Razorpay
+    let reconciled = 0;
+    try {
+        reconciled = await reconcileRazorpay(now);
+    } catch (e) {
+        console.error(`[razorpay] reconcile sweep failed: ${e.message}`);
+    }
     // Pre-bookings whose 48-hour payment window has closed: release the seats (the deposit is kept)
     let lapsed = 0;
     try {
@@ -287,7 +477,7 @@ const sweep = async (now = new Date()) => {
     } catch (e) {
         console.error(`[prebook] lapse sweep failed: ${e.message}`);
     }
-    return { expired: expired.modifiedCount, unstuck: stuck.modifiedCount, finished, refunds, lapsed };
+    return { expired: expired.modifiedCount, unstuck: stuck.modifiedCount, finished, refunds, reconciled, lapsed };
 };
 
-module.exports = { create, pay, get, mine, cancel, sweep, ORDER_TTL_MIN, STUCK_PAYMENT_MIN };
+module.exports = { create, pay, get, mine, cancel, sweep, paymentConfig, startPayment, handleWebhook, reconcileRazorpay, ORDER_TTL_MIN, STUCK_PAYMENT_MIN };

@@ -26,6 +26,16 @@ router.get('/mine', async (req, res) => {
     res.json(await orders.mine(req.user));
 });
 
+// Which payment gateway checkout should use (Razorpay's key id is public; the secret never leaves the server)
+router.get('/payment-config', (req, res) => {
+    res.json(orders.paymentConfig());
+});
+
+// Razorpay step 1: the Razorpay order Checkout opens with. Step 2 is POST /:id/pay with what Checkout returned.
+router.post('/:id/razorpay', requirePermission('booking:create'), payAttempts, async (req, res) => {
+    res.json(await orders.startPayment(req.params.id, req.user));
+});
+
 router.get('/:id', async (req, res) => {
     res.json(await orders.get(req.params.id, req.user));
 });
