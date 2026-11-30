@@ -35,8 +35,10 @@ const orderSchema = new mongoose.Schema(
         currency: { type: String, default: 'INR' },
         status: { type: String, enum: ['PENDING', 'PROCESSING', 'PAID', 'CANCELLED'], default: 'PENDING' },
         payment: {
-            provider: String, // 'SIMULATED' today; 'RAZORPAY' later
-            method: String, // UPI | CARD
+            provider: String, // 'SIMULATED' (demo), 'RAZORPAY' or 'NONE' (₹0 orders)
+            gatewayOrderId: String, // Razorpay order (order_...) that Checkout was opened with
+            reconciledAt: Date, // last time the sweep asked Razorpay about an unfinished payment
+            method: String, // UPI | CARD | NETBANKING | WALLET
             account: String, // masked, e.g. ramesh@okaxis or **** 4242
             reference: String,
             paidAt: Date,
@@ -57,5 +59,6 @@ const orderSchema = new mongoose.Schema(
 orderSchema.index({ userId: 1, createdAt: -1 });
 orderSchema.index({ status: 1, 'payment.paidAt': -1 }); // analytics: revenue per day
 orderSchema.index({ status: 1, expiresAt: 1 }); // expiry sweep
+orderSchema.index({ 'payment.gatewayOrderId': 1 }, { sparse: true }); // Razorpay webhooks find their order
 
 module.exports = mongoose.model('Order', orderSchema);

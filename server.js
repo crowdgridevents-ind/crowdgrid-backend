@@ -65,6 +65,16 @@ app.use(
         credentials: true,
     })
 );
+// Razorpay webhooks are signed over the exact bytes sent, so this route reads the raw body and
+// must come before express.json. Set it up in Razorpay Dashboard > Webhooks (see README).
+app.post('/api/payments/razorpay/webhook', express.raw({ type: '*/*', limit: '200kb' }), async (req, res) => {
+    try {
+        res.json(await require('./modules/order/order.service').handleWebhook(req.body, req.get('x-razorpay-signature')));
+    } catch (err) {
+        if (!err.status || err.status >= 500) console.error(`[razorpay] webhook failed: ${err.message}`);
+        res.status(err.status || 500).json({ message: err.message });
+    }
+});
 app.use(express.json({ limit: '100kb' }));
 app.use(sanitize);
 if (process.env.NODE_ENV !== 'test') app.use(morgan('dev'));

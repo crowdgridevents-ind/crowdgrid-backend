@@ -556,6 +556,67 @@ const at = (day, hhmm) => istDateTime(day, hhmm);
         assert.equal(pb.balanceDueAt({}), null);
     });
 
+    await check('Razorpay: checkout and webhook signatures are verified with HMAC-SHA256', () => {
+        const crypto = require('crypto');
+        const saved = { ...process.env };
+        process.env.RAZORPAY_KEY_ID = 'rzp_test_unit';
+        process.env.RAZORPAY_KEY_SECRET = 'unit_key_secret';
+        process.env.RAZORPAY_WEBHOOK_SECRET = 'unit_webhook_secret';
+        try {
+            const rzp = require('../modules/order/razorpay');
+            const sig = crypto.createHmac('sha256', 'unit_key_secret').update('order_ABC|pay_XYZ').digest('hex');
+            assert.equal(rzp.verifyCheckout({ gatewayOrderId: 'order_ABC', paymentId: 'pay_XYZ', signature: sig }), true);
+            assert.equal(rzp.verifyCheckout({ gatewayOrderId: 'order_ABC', paymentId: 'pay_OTHER', signature: sig }), false); // payment swapped
+            assert.equal(rzp.verifyCheckout({ gatewayOrderId: 'order_OTHER', paymentId: 'pay_XYZ', signature: sig }), false); // order swapped
+            assert.equal(rzp.verifyCheckout({ gatewayOrderId: 'order_ABC', paymentId: 'pay_XYZ', signature: '' }), false);
+            const body = Buffer.from('{"event":"payment.captured"}');
+            const wsig = crypto.createHmac('sha256', 'unit_webhook_secret').update(body).digest('hex');
+            assert.equal(rzp.verifyWebhook(body, wsig), true);
+            assert.equal(rzp.verifyWebhook(Buffer.from('{"event":"payment.captured" }'), wsig), false); // body changed
+            assert.equal(rzp.paise(450), 45000);
+            assert.equal(rzp.paise(99.99), 9999);
+            assert.deepEqual(rzp.describe({ method: 'upi', vpa: 'ramesh@okaxis' }), { method: 'UPI', account: 'ramesh@okaxis' });
+            assert.deepEqual(rzp.describe({ method: 'card', card: { last4: '1111' } }), { method: 'CARD', account: '**** 1111' });
+        } finally {
+            process.env = saved;
+        }
+    });
+
+    await check('Payments: demo gateway without keys, Razorpay with keys, never the demo when Razorpay is forced', () => {
+        const saved = { ...process.env };
+        try {
+            const { gateway, providerName } = require('../modules/order/payment');
+            delete process.env.PAYMENT_PROVIDER;
+            delete process.env.RAZORPAY_KEY_ID;
+            delete process.env.RAZORPAY_KEY_SECRET;
+            assert.equal(providerName(), 'SIMULATED');
+            assert.equal(gateway().name, 'SIMULATED');
+            process.env.RAZORPAY_KEY_ID = 'rzp_test_unit';
+            process.env.RAZORPAY_KEY_SECRET = 'unit_key_secret';
+            assert.equal(providerName(), 'RAZORPAY');
+            assert.equal(gateway().name, 'RAZORPAY');
+            delete process.env.RAZORPAY_KEY_SECRET;
+            process.env.PAYMENT_PROVIDER = 'RAZORPAY';
+            assert.throws(() => gateway(), /not set up/);
+        } finally {
+            process.env = saved;
+        }
+    });
+
+    await check('Razorpay refunds of orders paid before it was switched on move no real money', async () => {
+        const saved = { ...process.env };
+        process.env.RAZORPAY_KEY_ID = 'rzp_test_unit';
+        process.env.RAZORPAY_KEY_SECRET = 'unit_key_secret';
+        try {
+            const { gateway } = require('../modules/order/payment');
+            const r = await gateway().refund({ amount: 100, reference: 'SIMUPI1A2B3C4D5E', idempotencyKey: 'order-refund:x' });
+            assert.equal(r.ok, true);
+            assert.match(r.reference, /^SIMREFUND/);
+        } finally {
+            process.env = saved;
+        }
+    });
+
     await check('Pre-booking: the opening date must be in the future, for a paid event, 48 h before it starts', () => {
         const pb = require('../modules/event/prebook.service');
         const now = new Date('2026-12-01T06:00:00Z');
