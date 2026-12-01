@@ -520,6 +520,32 @@ async function main() {
         }
         const { hasPermission } = require('../config/roles');
         check('The District Control Room manages neither public nor campus events', !hasPermission('AUTHORITY', 'event:create:public') && !hasPermission('AUTHORITY', 'event:create:corporate'));
+        {
+            // ---- The District Control Room hosts a pilgrimage ----
+            const controlRoom = { ...controlRow, id: String(controlRow._id) };
+            const { istDate: tDay, addDays: plus } = require('../utils/time');
+            const d0 = plus(tDay(), 30);
+            const yatraForm = {
+                kind: 'YATRA', title: 'Flow test Godavari Parikrama', tagline: 'Walk around the river in nine days',
+                description: 'A nine-day walk along both banks of the Godavari, stopping at the old ghats and temples each night.',
+                city: 'Nashik', state: 'Maharashtra', venue: 'Ramkund Ghat', startDate: d0, endDate: plus(d0, 8),
+                expectedFootfall: '25000', dailyCostEstimate: '600', sectors: ['Ramkund', 'Tapovan', 'Ramkund '],
+                keyDates: [{ label: 'Final aarti', date: plus(d0, 8) }, { label: 'Opening snan', date: d0 }], tips: ['Carry a torch for the evening walk'],
+                isFlagship: true,
+            };
+            await expectError('A pilgrimage with the same sector twice is refused', () => events.create(yatraForm, controlRoom), 400, /twice/);
+            await expectError('A pilgrimage in the past is refused', () => events.create({ ...yatraForm, sectors: ['Ramkund'], startDate: plus(tDay(), -2) }, controlRoom), 400, /past/);
+            await expectError('A key date outside the pilgrimage is refused', () => events.create({ ...yatraForm, sectors: ['Ramkund'], keyDates: [{ label: 'Late', date: plus(d0, 20) }] }, controlRoom), 400, /within/);
+            await expectError('A pilgrimage needs a sector', () => events.create({ ...yatraForm, sectors: [] }, controlRoom), 400, /sector/i);
+            await expectError('A public host cannot create a pilgrimage', () => events.create({ ...yatraForm, sectors: ['Ramkund'] }, host), 403);
+            const yatra = await events.create({ ...yatraForm, sectors: ['Ramkund', 'Tapovan'] }, controlRoom);
+            check('The District Control Room can host a pilgrimage', yatra.kind === 'YATRA' && yatra.expectedFootfall === 25000 && yatra.dailyCostEstimate === 600 && yatra.sectors.length === 2);
+            check('Its days run 06:00 on the first day to 22:00 on the last, key dates in order', tDay(new Date(yatra.startDate)) === d0 && tDay(new Date(yatra.endDate)) === plus(d0, 8) && yatra.keyDates[0].label === 'Opening snan');
+            check('Only the Super Admin can make a pilgrimage the flagship', !yatra.isFlagship);
+            check('The new pilgrimage is listed with the others', (await events.list({ kind: 'YATRA' })).some((e) => String(e._id) === String(yatra._id)));
+            await events.archive(yatra._id, controlRoom);
+            await Event.deleteOne({ _id: yatra._id });
+        }
         check('Admins and hosts cannot book (they use their own dashboards)', ['SUPER_ADMIN', 'AUTHORITY', 'CORPORATE_ADMIN', 'NGO_ADMIN', 'VOLUNTEER'].every((r) => !hasPermission(r, 'booking:create')) && hasPermission('USER', 'booking:create'));
 
         {

@@ -14,6 +14,7 @@ const { HttpError, badRequest, forbidden, notFound, conflict } = require('../../
 const realtime = require('../../utils/realtime');
 const v = require('../../utils/validate');
 const prebook = require('./prebook.service');
+const { istDate, istDateTime, isDateString, addDays } = require('../../utils/time');
 
 /** Paid public events go on sale 45 days before they start; before that only pre-booking (60 to 45 days) is open. */
 const assertOnSale = (event) => {
@@ -136,7 +137,7 @@ const assertCanManageKind = (user, kind) => {
 // Only the fields that belong to each kind of event are ever stored
 const COMMON_FIELDS = ['title', 'kind', 'description', 'city', 'state', 'venue', 'startDate', 'endDate'];
 const KIND_FIELDS = {
-    YATRA: ['tagline', 'isFlagship', 'expectedFootfall', 'keyDates', 'sectors'],
+    YATRA: ['tagline', 'isFlagship', 'expectedFootfall', 'keyDates', 'sectors', 'tips', 'dailyCostEstimate', 'address', 'location'],
     PUBLIC: ['category', 'address', 'pincode', 'location', 'ticketPrice', 'minAge', 'hostName', 'contactCountryCode', 'contactPhone', 'capacity'],
     CORPORATE: ['companyName', 'sessions', 'capacity'],
 };
@@ -193,14 +194,91 @@ const validatePublic = (data, user) => {
     const contact = v.mobile(data.contactCountryCode, data.contactPhone, 'Contact number');
     data.contactCountryCode = contact?.countryCode;
     data.contactPhone = contact?.phone;
-    if (data.location !== undefined) {
-        const lat = Number(data.location?.lat);
-        const lng = Number(data.location?.lng);
-        if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw badRequest('Map location is not valid');
-        data.location = { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6 };
-    }
+    if (data.location !== undefined) data.location = cleanLocation(data.location);
     data.hostName = data.hostName ? String(data.hostName).slice(0, 80) : user.name;
     data.attendeesCount = 0;
+    return data;
+};
+
+/** Map pin from the location picker: rounded, and refused if it is not a real coordinate. */
+const cleanLocation = (location) => {
+    const lat = Number(location?.lat);
+    const lng = Number(location?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw badRequest('Map location is not valid');
+    return { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6 };
+};
+
+/**
+ * A pilgrimage (yatra hub) hosted from the District Control Room. Unlike a public event it runs
+ * over several days: dates are whole days in IST (gates 06:00 on the first day to 22:00 on the last).
+ * Stays, meals and shuttles are added afterwards by camps, kitchens and transport providers.
+ */
+const YATRA_MAX_DAYS = 730; // the Simhastha runs for many months
+const YATRA_DESC_MIN = 50;
+const YATRA_DESC_MAX = 500;
+const validateYatra = (data, user, now = new Date()) => {
+    data.title = v.text(data.title, 'Name of the pilgrimage', 'title', { required: true });
+    data.tagline = v.text(data.tagline, 'Tagline', 'shortText') || undefined;
+    const desc = String(data.description ?? '').trim();
+    if (desc.length < YATRA_DESC_MIN) throw badRequest(`Description needs at least ${YATRA_DESC_MIN} characters`);
+    if (desc.length > YATRA_DESC_MAX) throw badRequest(`Description can have at most ${YATRA_DESC_MAX} characters`);
+    data.description = desc;
+    data.venue = v.text(data.venue, 'Main site', 'venue', { required: true });
+    data.address = v.text(data.address, 'Street / landmark', 'address') || undefined;
+    data.city = v.text(data.city, 'City', 'city', { required: true });
+    data.state = v.text(data.state, 'State', 'city') || undefined;
+
+    const first = String(data.startDate ?? '').slice(0, 10);
+    const last = String(data.endDate ?? '').slice(0, 10);
+    if (!isDateString(first)) throw badRequest('Choose the first day of the pilgrimage');
+    if (!isDateString(last)) throw badRequest('Choose the last day of the pilgrimage');
+    const today = istDate(now);
+    if (first < today) throw badRequest('The pilgrimage cannot start in the past');
+    if (first > addDays(today, YATRA_MAX_DAYS)) throw badRequest('A pilgrimage can be scheduled at most two years ahead');
+    if (last < first) throw badRequest('The last day must be on or after the first day');
+    if (last > addDays(first, YATRA_MAX_DAYS - 1)) throw badRequest('A pilgrimage can last at most two years');
+    data.startDate = istDateTime(first, '06:00');
+    data.endDate = istDateTime(last, '22:00');
+
+    data.expectedFootfall = v.int(data.expectedFootfall, 'Expected pilgrims', { min: 100, max: 100000000, required: true });
+    data.dailyCostEstimate = v.int(data.dailyCostEstimate, 'Cost per pilgrim per day (₹)', { min: 0, max: 100000 });
+    if (data.dailyCostEstimate === undefined || data.dailyCostEstimate === null) delete data.dailyCostEstimate;
+
+    const sectors = Array.isArray(data.sectors) ? data.sectors : [];
+    const cleanSectors = [];
+    for (const raw of sectors) {
+        const name = v.text(raw, 'Sector name', 'venue');
+        if (!name) continue;
+        if (cleanSectors.some((x) => x.toLowerCase() === name.toLowerCase())) throw badRequest(`Sector "${name}" is listed twice`);
+        cleanSectors.push(name);
+    }
+    if (!cleanSectors.length) throw badRequest('Add at least one sector (an area of the site, e.g. "Ramkund")');
+    if (cleanSectors.length > 20) throw badRequest('A pilgrimage can have at most 20 sectors');
+    data.sectors = cleanSectors;
+
+    const keyDates = Array.isArray(data.keyDates) ? data.keyDates : [];
+    if (keyDates.length > 12) throw badRequest('Add at most 12 key dates');
+    data.keyDates = keyDates
+        .filter((k) => k && (k.label || k.date))
+        .map((k) => {
+            const label = v.text(k.label, 'Key date name', 'shortText', { required: true });
+            const day = String(k.date ?? '').slice(0, 10);
+            if (!isDateString(day)) throw badRequest(`Choose a date for "${label}"`);
+            if (day < first || day > last) throw badRequest(`"${label}" must fall within the pilgrimage`);
+            return { label, date: istDateTime(day, '06:00') };
+        })
+        .sort((a, b) => a.date - b.date);
+    if (!data.keyDates.length) delete data.keyDates;
+
+    const tips = Array.isArray(data.tips) ? data.tips : [];
+    if (tips.length > 8) throw badRequest('Add at most 8 tips');
+    data.tips = tips.map((t) => String(t ?? '').trim()).filter(Boolean);
+    if (data.tips.some((t) => t.length > 200)) throw badRequest('Each tip can have at most 200 characters');
+    if (!data.tips.length) delete data.tips;
+
+    if (data.location !== undefined) data.location = cleanLocation(data.location);
+    // Only the platform's own admins choose the flagship yatra shown first everywhere
+    if (user.role !== ROLES.SUPER_ADMIN) delete data.isFlagship;
     return data;
 };
 
@@ -211,6 +289,7 @@ const create = async (body, user) => {
     data.kind = kind;
     assertCanManageKind(user, data.kind);
     if (data.kind === 'PUBLIC') validatePublic(data, user);
+    if (data.kind === 'YATRA') validateYatra(data, user);
     if (data.kind === 'CORPORATE') {
         data.attendeesCount = 0;
         // Corporate access codes are always generated by the server (never chosen by people)
@@ -728,6 +807,7 @@ module.exports = {
     quote,
     myTicketCount,
     assertOnSale,
+    validateYatra,
     register,
     hostedEvents,
     findEvent, list, get, create, update, archive,

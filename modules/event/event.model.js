@@ -36,6 +36,7 @@ const eventSchema = new mongoose.Schema(
         keyDates: { type: [{ _id: false, label: String, date: Date }], default: undefined },
         sectors: { type: [String], default: undefined },
         tips: { type: [{ type: String, maxlength: 200 }], default: undefined }, // practical advice shown on the yatra page
+        dailyCostEstimate: { type: Number, min: 0, max: 100000 }, // rupees a pilgrim should plan per day (stay, food, travel); shown as a hint
 
         // PUBLIC: paid events (headcount is updated atomically when tickets are issued)
         category: { type: String, enum: ALL_EVENT_CATEGORIES },
