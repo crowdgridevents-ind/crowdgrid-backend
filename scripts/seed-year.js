@@ -11,24 +11,7 @@ require('dotenv').config();
 require('../utils/dns'); // optional DNS_SERVERS override for Atlas
 const mongoose = require('mongoose');
 const Event = require('../modules/event/event.model');
-const User = require('../modules/auth/user.model');
-const { yearEvents, addYearEvents, normaliseCapacities, capacityFor } = require('./year-events');
-
-const HOST_FIELDS = 'organizerId organiserName organiserVerified hostName contactCountryCode contactPhone';
-
-/** The new events are listed under the same host as the existing demo public events. */
-const findOrganiser = async () => {
-    const sample =
-        (await Event.findOne({ kind: 'PUBLIC', organiserVerified: true }, HOST_FIELDS).sort({ createdAt: 1 }).lean()) ||
-        (await Event.findOne({ kind: 'PUBLIC' }, HOST_FIELDS).sort({ createdAt: 1 }).lean());
-    if (sample?.organizerId) {
-        const { _id, ...fields } = sample;
-        return fields;
-    }
-    const admin = await User.findOne({ role: 'SUPER_ADMIN' }, '_id name').lean();
-    if (!admin) throw new Error('No public event or super admin found to list the new events under');
-    return { organizerId: admin._id, hostName: admin.name };
-};
+const { yearEvents, addYearEvents, normaliseCapacities, capacityFor, findOrganiser } = require('./year-events');
 
 async function main() {
     const dry = process.argv.includes('--dry');
@@ -45,7 +28,8 @@ async function main() {
             if (to !== e.capacity) console.log(`  capacity ${e.title}: ${e.capacity} -> ${to}`);
         }
     } else {
-        const organiser = await findOrganiser();
+        const organiser = await findOrganiser(Event);
+        if (!organiser) throw new Error('No public event or super admin found to list the new events under');
         const { added, alreadyThere } = await addYearEvents(Event, organiser);
         console.log(`Added ${added} events for 2027 (${alreadyThere} were already there)`);
         const { changed, keptForBookings } = await normaliseCapacities(Event);

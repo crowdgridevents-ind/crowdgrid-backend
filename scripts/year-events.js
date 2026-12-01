@@ -160,4 +160,36 @@ const normaliseCapacities = async (Event, { fitAttendees = false } = {}) => {
     return { changed, keptForBookings };
 };
 
-module.exports = { ROWS, yearEvents, addYearEvents, normaliseCapacities, capacityFor };
+const HOST_FIELDS = 'organizerId organiserName organiserVerified hostName contactCountryCode contactPhone';
+
+/** The new events are listed under the same host as the existing demo public events. */
+const findOrganiser = async (Event) => {
+    const sample =
+        (await Event.findOne({ kind: 'PUBLIC', organiserVerified: true }, HOST_FIELDS).sort({ createdAt: 1 }).lean()) ||
+        (await Event.findOne({ kind: 'PUBLIC' }, HOST_FIELDS).sort({ createdAt: 1 }).lean());
+    if (sample?.organizerId) {
+        const { _id, ...fields } = sample;
+        return fields;
+    }
+    const User = require('../modules/auth/user.model');
+    const admin = await User.findOne({ role: 'SUPER_ADMIN' }, '_id name').lean();
+    if (!admin) return null;
+    return { organizerId: admin._id, hostName: admin.name };
+};
+
+/**
+ * Run by server.js on start-up: adds any of the 2027 events that are missing. Only when it actually
+ * added something does it apply the capacity rule, so after the first start nothing is touched
+ * again (a host's later capacity changes are kept). Never deletes anything.
+ */
+const ensureYearEvents = async (Event) => {
+    const missing = ROWS.length - (await Event.countDocuments({ slug: { $in: ROWS.map((r) => r[4]) } }));
+    if (missing <= 0) return null;
+    const organiser = await findOrganiser(Event);
+    if (!organiser) return null; // empty database: `npm run seed` builds everything
+    const added = await addYearEvents(Event, organiser);
+    const caps = await normaliseCapacities(Event);
+    return { ...added, capacitiesChanged: caps.changed.length };
+};
+
+module.exports = { ROWS, yearEvents, addYearEvents, normaliseCapacities, capacityFor, findOrganiser, ensureYearEvents };
