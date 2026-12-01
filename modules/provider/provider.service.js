@@ -43,6 +43,7 @@ const list = async ({ status, eventId } = {}) => {
         .populate('adminUserId', 'name countryCode phone')
         .populate('eventId', 'title')
         .sort({ createdAt: -1 })
+        .limit(300)
         .lean();
 };
 

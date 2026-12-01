@@ -122,9 +122,10 @@ const closeMine = async (id, user) => {
 const list = async (viewer, { status, eventId } = {}) => {
     const filter = {};
     if (status) filter.status = String(status);
-    if (eventId && mongoose.isValidObjectId(eventId)) filter.eventId = eventId;
+    // Alerts raised before the yatra page finished loading have no event: keep them in every queue
+    if (eventId && mongoose.isValidObjectId(eventId)) filter.$or = [{ eventId }, { eventId: { $exists: false } }, { eventId: null }];
     if (viewer.role === ROLES.VOLUNTEER) filter.assignedTo = viewer._id;
-    return SosIncident.find(filter)
+    return SosIncident.find(filter, '-locationHistory')
         .populate('userId', 'name countryCode phone')
         .populate('assignedTo', 'name countryCode phone')
         .sort({ status: 1, createdAt: -1 })

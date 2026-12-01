@@ -4,7 +4,7 @@
   "description": "CrowdGrid API - pilgrimage & mass gathering operations platform",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --max-old-space-size=384 server.js",
     "dev": "node --watch server.js",
     "seed": "node scripts/seed.js",
     "test:concurrency": "node scripts/concurrency-test.js",
