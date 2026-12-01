@@ -78,7 +78,7 @@ const ROWS = [
         'Spend an afternoon at the potter wheel: centring clay, pulling up a wall and shaping a small bowl. Instructors guide every step. Your piece is fired and ready to collect two weeks later.'],
     ['2027-07-03', '16:30', '19:30', 'FOOD', 'monsoon-vada-pav-chai-trail', 'Monsoon Vada Pav and Chai Trail', 349, 'mumbaiDadar',
         'Walk Dadar in the rain tasting the best vada pav, bhaji, cutting chai and a hot sol kadhi, with stories of the stalls that have fed the city for decades. Umbrellas provided for the group.'],
-    ['2027-07-17', '05:00', '09:00', 'SPIRITUAL', 'ashadhi-ekadashi-ghat-seating', 'Ashadhi Ekadashi Ghat Seating', 101, 'pandharpur',
+    ['2027-07-14', '05:00', '09:00', 'SPIRITUAL', 'ashadhi-ekadashi-ghat-seating', 'Ashadhi Ekadashi Ghat Seating', 101, 'pandharpur',
         'Reserved seating at the Chandrabhaga ghat for the Ashadhi Ekadashi morning, as the palkhis arrive and the warkaris bathe. Water, first aid and toilets near the stand. Please arrive before 4:30 am.'],
     ['2027-07-31', '18:00', '21:00', 'COMEDY_THEATRE', 'marathi-natak-evening-nashik', 'Marathi Natak Evening', 299, 'nashikKalidas',
         'A popular Marathi family comedy play performed by a touring Mumbai company, followed by a short chat with the cast. Running time about two and a half hours with one interval. Suitable for all ages.'],
@@ -178,11 +178,41 @@ const findOrganiser = async (Event) => {
 };
 
 /**
+ * The public events of the original demo seed. On the live site they are replaced by the 2027
+ * calendar: archived (hidden from listings, bookings and passes kept), never deleted.
+ */
+const OLD_SEED_SLUGS = [
+    'ramkund-maha-aarti', 'godavari-deepotsav-seating', 'panchavati-heritage-walk', 'bhajan-sandhya-kalidas',
+    'godavari-riverside-10k', 'shaniwar-wada-sunday-yoga', 'nashik-grape-misal-walk', 'dadar-farmers-handloom-market',
+    'pune-crowd-tech-meetup', 'marathi-standup-night', 'sangeet-natak-katyar', 'kumbh-through-the-ages-photos',
+    'warli-painting-workshop', 'mumbai-rangoli-diya-festival', 'pune-science-fun-day-kids', 'ghat-cleanup-drive',
+    'wakhari-ringan-seating', 'chandrabhaga-kirtan-sandhya', 'bada-danda-viewing-gallery', 'suna-besha-darshan-walk',
+    'lokgeet-sandhya-godavari', 'lecture-history-simhastha',
+];
+// Only copies made before the switch to the 2027 calendar; a database seeded later keeps its demo events
+const RETIRE_BEFORE = new Date('2026-12-01T08:00:00Z');
+
+/** One-time: hides the old demo public events and fixes the Ashadhi Ekadashi date (14 July 2027). */
+const retireOldSeedEvents = async (Event) => {
+    const archived = await Event.updateMany(
+        { kind: 'PUBLIC', status: 'ACTIVE', slug: { $in: OLD_SEED_SLUGS }, createdAt: { $lt: RETIRE_BEFORE } },
+        { $set: { status: 'ARCHIVED' } }
+    );
+    await Event.updateOne(
+        { slug: 'ashadhi-ekadashi-ghat-seating', startDate: istDateTime('2027-07-17', '05:00') },
+        { $set: { startDate: istDateTime('2027-07-14', '05:00'), endDate: istDateTime('2027-07-14', '09:00') } }
+    );
+    return archived.modifiedCount || 0;
+};
+
+/**
  * Run by server.js on start-up: adds any of the 2027 events that are missing. Only when it actually
  * added something does it apply the capacity rule, so after the first start nothing is touched
  * again (a host's later capacity changes are kept). Never deletes anything.
  */
 const ensureYearEvents = async (Event) => {
+    const retired = await retireOldSeedEvents(Event);
+    if (retired) console.log(`[events] archived ${retired} old demo public events (replaced by the 2027 calendar)`);
     const missing = ROWS.length - (await Event.countDocuments({ slug: { $in: ROWS.map((r) => r[4]) } }));
     if (missing <= 0) return null;
     const organiser = await findOrganiser(Event);
@@ -192,4 +222,4 @@ const ensureYearEvents = async (Event) => {
     return { ...added, capacitiesChanged: caps.changed.length };
 };
 
-module.exports = { ROWS, yearEvents, addYearEvents, normaliseCapacities, capacityFor, findOrganiser, ensureYearEvents };
+module.exports = { ROWS, yearEvents, addYearEvents, normaliseCapacities, capacityFor, findOrganiser, ensureYearEvents, retireOldSeedEvents, OLD_SEED_SLUGS };
