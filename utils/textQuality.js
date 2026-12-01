@@ -38,7 +38,8 @@ const PROFILES = {
 const KEY_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm', 'abcdefghijklmnopqrstuvwxyz', '1234567890'];
 const KEY_LINES = [...KEY_ROWS, ...KEY_ROWS.map((r) => [...r].reverse().join(''))];
 
-const EMOJI = /[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}‍️]/gu;
+// emoji, skin tones, joiners and variation selectors (an alternation: joiners inside [...] trip ESLint)
+const EMOJI = /\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}]|\u200D|\uFE0F/gu;
 const SYMBOL = /[^\p{L}\p{M}\p{N}\s]/u;
 const show = (s) => (s.length > 12 ? `${s.slice(0, 12)}…` : s);
 
