@@ -8,6 +8,7 @@ const { Lodging } = require('../lodging/lodging.model');
 const nightsLib = require('../lodging/nights');
 const audit = require('../audit/audit.service');
 const realtime = require('../../utils/realtime');
+const v = require('../../utils/validate');
 const eventWindow = require('../../utils/eventWindow');
 const { istDate } = require('../../utils/time');
 const { ROLES } = require('../../config/roles');
@@ -206,7 +207,7 @@ const assign = async (actor, { eventId, volunteerId, sector, post, start, end } 
     // Two control-room desks assigning the same person at the same instant could both pass this
     // check; the roster shows the clash straight away and either shift can be cancelled.
     await assertNoOverlap(volunteerId, from, to);
-    const duty = await Duty.create({ volunteerId, eventId, sector: where, post: text(post, 80), start: from, end: to, assignedBy: actor._id });
+    const duty = await Duty.create({ volunteerId, eventId, sector: where, post: v.text(post, 'Post', 'label'), start: from, end: to, assignedBy: actor._id });
     audit.record({
         actor,
         action: 'DUTY_ASSIGNED',
@@ -249,7 +250,7 @@ const update = async (actor, id, { sector, post, start, end, status } = {}) => {
             if (!(await sectorsFor(duty.eventId)).includes(where)) throw badRequest('Choose one of the event sectors');
             duty.sector = where;
         }
-        if (post !== undefined) duty.post = text(post, 80);
+        if (post !== undefined) duty.post = v.text(post, 'Post', 'label');
         if (start !== undefined || end !== undefined) {
             const from = start !== undefined ? toDate(start, 'start time') : duty.start;
             const to = end !== undefined ? toDate(end, 'end time') : duty.end;
@@ -345,8 +346,8 @@ const checkOut = async (user, id) => {
 /** Control room message to every volunteer of the event, or to one sector. */
 const broadcast = async (actor, { eventId, sector, message } = {}) => {
     idOrThrow(eventId, 'Event');
-    const body = text(message, 280);
-    if (body.length < 3) throw badRequest('Write a message for the volunteers');
+    if (text(message, 280).length < 3) throw badRequest('Write a message for the volunteers');
+    const body = v.text(message, 'Message', 'message', { required: true });
     const where = text(sector, 80);
     if (where && !(await sectorsFor(eventId)).includes(where)) throw badRequest('Choose one of the event sectors');
     const doc = await VolunteerBroadcast.create({ eventId, sector: where || undefined, message: body, sentBy: actor._id, sentByName: actor.name });

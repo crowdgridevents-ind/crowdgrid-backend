@@ -303,6 +303,35 @@ const at = (day, hhmm) => istDateTime(day, hhmm);
         assert.throws(() => v.mobile('91', '5876543210', 'Contact'), /start with 6, 7, 8 or 9/);
     });
 
+    // ---------------------------------------------------------------- junk text (utils/textQuality.js)
+    const cases = require('./text-quality-cases.json');
+    for (const [profile, list] of Object.entries(cases.ok)) {
+        await check(`Junk filter accepts real ${profile} text (${list.length} samples, incl. Hindi/Marathi)`, () => {
+            const wrong = list.map((s) => [s, v.textQualityError(s, 'Field', profile)]).filter(([, e]) => e);
+            assert.deepEqual(wrong, []);
+        });
+    }
+    for (const [profile, list] of Object.entries(cases.bad)) {
+        await check(`Junk filter rejects ${profile} junk (${list.length} samples)`, () => {
+            assert.deepEqual(list.filter((s) => !v.textQualityError(s, 'Field', profile)), []);
+        });
+    }
+    await check('Validation: text() trims, rejects blank and junk with a reason, keeps limits', () => {
+        assert.equal(v.text('  Ramkund Ghat  ', 'Venue', 'venue'), 'Ramkund Ghat');
+        assert.throws(() => v.text('   ', 'Title', 'title', { required: true }), /Title is required/);
+        assert.equal(v.text(' \n ', 'Notes', 'longText'), undefined);
+        assert.throws(() => v.text('WWWWWWWWW', 'Full name', 'personName'), /Full name repeats "W" too many times/);
+        assert.throws(() => v.text('qwerty', 'Organisation name', 'orgName'), /keys pressed in a row/);
+        assert.throws(() => v.text('fun fun fun', 'Title', 'title'), /repeats the word "fun"/);
+        assert.throws(() => v.text('a'.repeat(121), 'Note', 'shortText'), /at most 120 characters/);
+        assert.equal(v.text('श्रद्धा कुलकर्णी', 'Full name', 'personName'), 'श्रद्धा कुलकर्णी');
+        assert.equal(v.text('मुलगा हरवला आहे, लाल शर्ट', 'Description', 'longText'), 'मुलगा हरवला आहे, लाल शर्ट');
+        assert.throws(() => v.rejectionReason('WWWWWWW', 'the volunteer'), /Reason repeats/);
+        assert.throws(() => v.rejectionReason(' no ', 'the volunteer'), /Give a reason for rejecting: the volunteer sees it/);
+        assert.equal(v.rejectionReason('ID photo is blurred', 'the volunteer'), 'ID photo is blurred');
+        assert.equal(v.textQualityError('HELPPPPPP near gate 2', 'Message', 'lenient'), '');
+    });
+
     // ---------------------------------------------------------------- safest route (DSA)
     await check('Min-heap pops in priority order (1,000 random items)', () => {
         const h = new MinHeap();

@@ -195,7 +195,7 @@ const validatePublic = (data, user) => {
     data.contactCountryCode = contact?.countryCode;
     data.contactPhone = contact?.phone;
     if (data.location !== undefined) data.location = cleanLocation(data.location);
-    data.hostName = data.hostName ? String(data.hostName).slice(0, 80) : user.name;
+    data.hostName = v.text(String(data.hostName ?? '').slice(0, 80), 'Host name', { min: 2, max: 80, kind: 'text', quality: 'place' }) || user.name;
     data.attendeesCount = 0;
     return data;
 };
@@ -222,6 +222,7 @@ const validateYatra = (data, user, now = new Date()) => {
     const desc = String(data.description ?? '').trim();
     if (desc.length < YATRA_DESC_MIN) throw badRequest(`Description needs at least ${YATRA_DESC_MIN} characters`);
     if (desc.length > YATRA_DESC_MAX) throw badRequest(`Description can have at most ${YATRA_DESC_MAX} characters`);
+    v.text(desc, 'Description', 'longText');
     data.description = desc;
     data.venue = v.text(data.venue, 'Main site', 'venue', { required: true });
     data.address = v.text(data.address, 'Street / landmark', 'address') || undefined;
@@ -272,7 +273,7 @@ const validateYatra = (data, user, now = new Date()) => {
 
     const tips = Array.isArray(data.tips) ? data.tips : [];
     if (tips.length > 8) throw badRequest('Add at most 8 tips');
-    data.tips = tips.map((t) => String(t ?? '').trim()).filter(Boolean);
+    data.tips = tips.map((t, i) => v.text(t, `Tip ${i + 1}`, { min: 0, max: 200, kind: 'text' })).filter(Boolean);
     if (data.tips.some((t) => t.length > 200)) throw badRequest('Each tip can have at most 200 characters');
     if (!data.tips.length) delete data.tips;
 
@@ -339,7 +340,7 @@ const normaliseSessions = (sessions) =>
         .slice(0, 20)
         .map((s, i) => ({
             code: `S${i + 1}`,
-            title: String(s.title).trim().slice(0, 120),
+            title: v.text(String(s.title).slice(0, 120), `Session ${i + 1} title`, { min: 2, max: 120, kind: 'text', quality: 'title' }),
             kind: s.kind === 'MEAL' ? 'MEAL' : 'SESSION',
             time: s.time ? String(s.time).slice(0, 10) : undefined,
         }));

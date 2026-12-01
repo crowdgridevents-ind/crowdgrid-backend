@@ -67,7 +67,7 @@ const addLodging = async (user, body = {}) => {
         eventId: provider.eventId,
         providerId: provider._id,
         name,
-        sector: body.sector,
+        sector: body.sector === undefined ? undefined : v.text(body.sector, 'Sector', 'campName'),
         category: body.category,
         distanceToGhatKm: body.distanceToGhatKm,
         amenities: Array.isArray(body.amenities) ? body.amenities : [],
@@ -118,8 +118,12 @@ const addFoodCenter = async (user, body = {}) => {
         eventId: provider.eventId,
         providerId: provider._id,
         name: v.text(body.name, 'Kitchen name', 'campName', { required: true }),
-        sector: body.sector,
-        menu: Array.isArray(body.menu) ? body.menu : String(body.menu || '').split(',').map((s) => s.trim()).filter(Boolean),
+        sector: body.sector === undefined ? undefined : v.text(body.sector, 'Sector', 'campName'),
+        menu: (Array.isArray(body.menu) ? body.menu : String(body.menu || '').split(','))
+            .map((s) => String(s ?? '').trim())
+            .filter(Boolean)
+            .slice(0, 30)
+            .map((s, i) => v.text(s, `Menu item ${i + 1}`, 'label')),
         location: body.location,
     });
     return center.toObject();

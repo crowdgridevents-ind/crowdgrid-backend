@@ -4,6 +4,7 @@ const { ROLES } = require('../../config/roles');
 const audit = require('../audit/audit.service');
 const { badRequest, notFound, forbidden } = require('../../utils/httpError');
 const realtime = require('../../utils/realtime');
+const { textQualityError } = require('../../utils/textQuality');
 
 const MAX_HISTORY = 50;
 const User = require('../auth/user.model');
@@ -25,6 +26,8 @@ const cleanMessage = (message) => {
     if (message === undefined || message === null) return undefined;
     const m = String(message).trim();
     if (m.length > 300) throw badRequest('Keep the message under 300 characters');
+    // An SOS is never refused because of its note: key-mashing is dropped and the alert still goes out.
+    if (textQualityError(m, 'Message', 'lenient')) return undefined;
     return m || undefined;
 };
 

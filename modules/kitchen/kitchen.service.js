@@ -56,8 +56,7 @@ const withoutFile = (doc) => {
 const reasonOrThrow = (decision, reason, who) => {
     if (!['APPROVED', 'REJECTED'].includes(decision)) throw badRequest('decision must be APPROVED or REJECTED');
     if (decision !== 'REJECTED') return undefined;
-    if (typeof reason !== 'string' || reason.trim().length < 5) throw badRequest(`Give a reason for rejecting: ${who} sees it`);
-    return reason.trim().slice(0, 300);
+    return v.rejectionReason(reason, who);
 };
 
 // ---------- 1. Recognition by the Super Admin ----------
