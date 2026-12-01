@@ -141,6 +141,11 @@ if (require.main === module) {
     realtime.init(server, { origin: (origin, cb) => cb(null, isAllowedOrigin(origin)), origins: ORIGINS, authenticate: loadUser });
     connectDB().then(() => {
         server.listen(PORT, () => console.log(`CrowdGrid API running on http://localhost:${PORT} (live updates on)`));
+        // One-time data step: the 2027 calendar of public events, if it is not in this database yet
+        require('./scripts/year-events')
+            .ensureYearEvents(require('./modules/event/event.model'))
+            .then((r) => r && console.log(`[events] added ${r.added} events for 2027; capacity rule applied to ${r.capacitiesChanged} events`))
+            .catch((e) => console.warn(`[events] could not add the 2027 events: ${e.message}`));
         // Every 5 minutes: expire unpaid orders, recover payments interrupted by a crash
         const { sweep } = require('./modules/order/order.service');
         const tick = () => sweep().then((r) => (r.expired || r.unstuck || r.finished || r.refunds) && console.log(`[orders] expired ${r.expired}, recovered ${r.unstuck}, finished ${r.finished}, refunds sent ${r.refunds}`)).catch((e) => console.warn(`[orders] sweep failed: ${e.message}`));

@@ -37,6 +37,7 @@ const Order = require('../modules/order/order.model');
 const passToken = require('../utils/passToken');
 const { buildHistory, insertHistory } = require('./demo-history');
 const { istDate, istDateTime, addDays } = require('../utils/time');
+const { addYearEvents, normaliseCapacities } = require('./year-events');
 
 // Demo password comes from .env so it never sits in the public repo.
 const PASSWORD = process.env.SEED_PASSWORD;
@@ -599,6 +600,10 @@ async function main() {
         startDate: istDateTime(addDays(today, 6), '11:00'), endDate: istDateTime(addDays(today, 6), '13:00'),
         capacity: 200, attendeesCount: 34, ticketPrice: 0,
     }));
+    // A full year of public events (January to December 2027), then the capacity rule:
+    // concerts seat 600-700, every other public event 60-70 (demo headcounts are scaled to fit)
+    await addYearEvents(Event, { organizerId: eventHost._id, organiserName: 'Nashik Sanskriti Manch', organiserVerified: true, hostName: 'Nashik Sanskriti Manch', contactCountryCode: '91', contactPhone: '9000000010' });
+    await normaliseCapacities(Event, { fitAttendees: true });
     const campusCode = String(require('crypto').randomInt(100000, 1000000));
     await Event.create(hosted(orgHost, 'Godavari College of Arts and Science', {
         kind: 'CORPORATE', title: 'Crowd Safety Volunteer Training (students)', slug: 'campus-crowd-safety-training',
