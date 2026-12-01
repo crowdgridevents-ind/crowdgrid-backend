@@ -35,7 +35,30 @@ const findEvent = async (idOrSlug, projection) => {
 };
 
 /** Event cards for the landing page, with live stats for yatra hubs. */
+/**
+ * The public events list is the same for every visitor and is read on almost every page,
+ * so it is kept for LIST_TTL_MS and rebuilt after that or as soon as any event changes
+ * (clearListCache, called after every write to /api/events). Seat and bed counts in the
+ * list can therefore be up to 20 s old; bookings themselves are always checked live.
+ */
+const LIST_TTL_MS = 20 * 1000;
+const listCache = new Map(); // kind -> { at, promise }
+const clearListCache = () => listCache.clear();
+
 const list = async ({ kind } = {}) => {
+    const key = kind ? String(kind).toUpperCase() : '*';
+    const hit = listCache.get(key);
+    if (hit && Date.now() - hit.at < LIST_TTL_MS) return hit.promise;
+    // concurrent requests share one database read; a failed read is not kept
+    const promise = buildList({ kind }).catch((err) => {
+        listCache.delete(key);
+        throw err;
+    });
+    listCache.set(key, { at: Date.now(), promise });
+    return promise;
+};
+
+const buildList = async ({ kind } = {}) => {
     const filter = { status: 'ACTIVE' };
     // Corporate events are invite-only: never listed publicly. Invitees reach them
     // through their invitation link or by entering their access code.
@@ -54,15 +77,18 @@ const list = async ({ kind } = {}) => {
             { $group: { _id: '$eventId', count: { $sum: 1 } } },
         ]),
         // free beds on each yatra's next night (today, or its first night if it has not started)
-        Lodging.find({ eventId: { $in: yatraIds }, isActive: true }, 'eventId totalBeds heldBeds').lean().then(async (ls) => {
-            const by = new Map();
-            for (const e of events.filter((x) => x.kind === 'YATRA')) {
-                const mineL = ls.filter((l) => String(l.eventId) === String(e._id));
-                await nightsLib.attachAvailability(mineL, { checkIn: nightsLib.defaultNight(e) });
-                by.set(String(e._id), { _id: e._id, total: mineL.reduce((s, l) => s + (l.totalBeds || 0), 0), available: mineL.reduce((s, l) => s + l.availableBeds, 0) });
-            }
-            return [...by.values()];
-        }),
+        // one availability read per yatra, all at the same time (they were one after another)
+        Lodging.find({ eventId: { $in: yatraIds }, isActive: true }, 'eventId totalBeds heldBeds').lean().then((ls) =>
+            Promise.all(
+                events
+                    .filter((x) => x.kind === 'YATRA')
+                    .map(async (e) => {
+                        const mineL = ls.filter((l) => String(l.eventId) === String(e._id));
+                        if (mineL.length) await nightsLib.attachAvailability(mineL, { checkIn: nightsLib.defaultNight(e) });
+                        return { _id: e._id, total: mineL.reduce((s, l) => s + (l.totalBeds || 0), 0), available: mineL.reduce((s, l) => s + (l.availableBeds || 0), 0) };
+                    })
+            )
+        ),
     ]);
     const campMap = new Map(camps.map((c) => [String(c._id), c.count]));
     const bedMap = new Map(beds.map((b) => [String(b._id), b]));
@@ -811,7 +837,7 @@ module.exports = {
     validateYatra,
     register,
     hostedEvents,
-    findEvent, list, get, create, update, archive,
+    findEvent, list, clearListCache, get, create, update, archive,
     verifyCorporateCode, claimCorporateBadge, getCorporateCode, regenerateCorporateCode, generateAccessCode,
     myCorporateEvents, corporateAttendees, findByAccessCode, addInvitees, removeInvitee, publicAttendees,
 };
