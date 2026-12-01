@@ -1,14 +1,18 @@
 /**
- * Pre-booking for paid public events.
+ * Pre-booking for paid public events. Every paid public event follows the same calendar,
+ * counted back from its start date (no host setting):
  *
- * A host can give an event a "booking opens" date (event.bookingOpensAt). Until then:
- *   - tickets cannot be bought outright;
- *   - an account can pre-book up to PREBOOK_MAX tickets, paying DEPOSIT_SHARE (25%) now.
- *     The seats are held at once (counted in attendeesCount), but no entry QR is issued.
- * From the opening date:
- *   - normal ticket sales start;
- *   - pre-bookers have PAY_WINDOW_HOURS (48 h) to pay the rest, which issues the entry ticket;
- *   - after that, unpaid pre-bookings lapse: the seats go back on sale and the deposit is kept.
+ *   more than 60 days before   nothing on sale yet ("SOON")
+ *   60 to 45 days before       pre-booking only ("PREBOOK"): an account can pre-book up to
+ *                              PREBOOK_MAX tickets, paying DEPOSIT_SHARE (25%) now. The seats are
+ *                              held at once (counted in attendeesCount), but no entry QR is issued.
+ *   from 45 days before        normal ticket sales ("OPEN"); pre-bookers have PAY_WINDOW_HOURS
+ *                              (48 h) to pay the other 75%, which issues the entry ticket. After
+ *                              that, unpaid pre-bookings lapse: seats go back on sale, deposit kept.
+ *
+ * Cancelling a pre-booking:
+ *   more than 45 days before the event   the 25% deposit is refunded in full
+ *   45 days or less before               no refund (the seats are still released)
  *
  * Both payments go through /api/orders like any other purchase (cart items PREBOOK and BALANCE).
  */
@@ -23,16 +27,51 @@ const { badRequest, conflict, notFound } = require('../../utils/httpError');
 const PREBOOK_MAX = 5; // tickets one account can pre-book per event
 const DEPOSIT_SHARE = 0.25;
 const PAY_WINDOW_HOURS = 48;
+const PREBOOK_OPENS_DAYS = 60; // pre-booking opens this many days before the event starts
+const SALE_OPENS_DAYS = 45; // tickets go on sale, and the deposit stops being refundable
 const HOUR = 3600 * 1000;
+const DAY = 24 * HOUR;
 
 const istDate = (d) =>
     new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-/** 'PREBOOK' before the event's opening date, otherwise 'OPEN' (also when it has no opening date). */
-const phaseOf = (event, now = new Date()) => (event.bookingOpensAt && now < new Date(event.bookingOpensAt) ? 'PREBOOK' : 'OPEN');
+/** Every paid public event takes pre-bookings; free events and other kinds do not. */
+const takesPrebooking = (event) => Boolean(event) && event.kind === 'PUBLIC' && Number(event.ticketPrice) > 0 && Boolean(event.startDate);
+
+const daysBefore = (event, days) => (takesPrebooking(event) ? new Date(new Date(event.startDate).getTime() - days * DAY) : null);
+/** Pre-booking opens 60 days before the event starts. */
+const prebookOpensAt = (event) => daysBefore(event, PREBOOK_OPENS_DAYS);
+/** Tickets go on sale 45 days before; this is also the last moment a deposit is refunded on cancel. */
+const bookingOpensAt = (event) => daysBefore(event, SALE_OPENS_DAYS);
+const refundableUntil = bookingOpensAt;
+
+/** 'SOON' before pre-booking opens, 'PREBOOK' from 60 to 45 days out, otherwise 'OPEN' (also for free events). */
+const phaseOf = (event, now = new Date()) => {
+    if (!takesPrebooking(event)) return 'OPEN';
+    if (now < prebookOpensAt(event)) return 'SOON';
+    if (now < bookingOpensAt(event)) return 'PREBOOK';
+    return 'OPEN';
+};
 
 /** When the remaining 75% must be paid by (null for events without pre-booking). */
-const balanceDueAt = (event) => (event.bookingOpensAt ? new Date(new Date(event.bookingOpensAt).getTime() + PAY_WINDOW_HOURS * HOUR) : null);
+const balanceDueAt = (event) => {
+    const opens = bookingOpensAt(event);
+    return opens ? new Date(opens.getTime() + PAY_WINDOW_HOURS * HOUR) : null;
+};
+
+/** Deposit back if a HELD pre-booking is cancelled at `now`: all of it before the 45-day mark, nothing after. */
+const cancelRefund = (p, event, now = new Date()) => {
+    const until = refundableUntil(event);
+    return until && now < until ? p.deposit : 0;
+};
+
+/** The event as the app sees it: the computed dates added, so every screen reads one rule. */
+const withWindow = (event) => {
+    if (!event || event.kind !== 'PUBLIC') return event;
+    const { bookingOpensAt: _stored, ...rest } = event; // an old host-set date no longer applies
+    if (!takesPrebooking(event)) return rest;
+    return { ...rest, prebookOpensAt: prebookOpensAt(event), bookingOpensAt: bookingOpensAt(event), bookingPhase: phaseOf(event) };
+};
 
 /** Deposit rounded up to the rupee; the balance is the rest, so the two always add up to the full price. */
 const split = (ticketPrice, people) => {
@@ -47,10 +86,10 @@ const preSize = (value) => {
     return n;
 };
 
-/** Tickets this account has pre-booked for the event (every pre-booking counts, whatever happened to it). */
+/** Tickets this account has pre-booked for the event (cancelled pre-bookings free their share of the limit). */
 const myPrebooked = async (eventId, userId) => {
-    const list = await Prebooking.find({ eventId, userId }).select('people').lean();
-    const held = list.reduce((n, p) => n + p.people, 0);
+    const list = await Prebooking.find({ eventId, userId }).select('people status').lean();
+    const held = list.filter((p) => p.status !== 'CANCELLED').reduce((n, p) => n + p.people, 0);
     return { held, slots: list.length, left: Math.max(0, PREBOOK_MAX - held) };
 };
 const limitMessage = (held) =>
@@ -69,9 +108,10 @@ const findPublic = async (eventId) => {
 const assertCanPrebook = async (event, user, people, now = new Date(), alsoInCart = 0) => {
     if (event.kind !== 'PUBLIC' || event.status !== 'ACTIVE') throw badRequest('Pre-booking is only for public events');
     if (event.endDate < now) throw badRequest('This event has already ended');
-    if (!event.bookingOpensAt) throw badRequest('This event does not take pre-bookings');
-    if (phaseOf(event, now) !== 'PREBOOK') throw badRequest('Pre-booking has closed: tickets are on sale now');
-    if (!(event.ticketPrice > 0)) throw badRequest('Pre-booking is only for paid events');
+    if (!takesPrebooking(event)) throw badRequest('Pre-booking is only for paid events');
+    const phase = phaseOf(event, now);
+    if (phase === 'SOON') throw badRequest(`Pre-booking opens on ${istDate(prebookOpensAt(event))}, 60 days before the event`);
+    if (phase !== 'PREBOOK') throw badRequest('Pre-booking has closed: tickets are on sale now');
     const left = event.capacity - (event.attendeesCount || 0);
     if (left <= 0) throw conflict('Sorry, this event is full');
     if (people + alsoInCart > left) throw conflict(`Only ${left} ${left === 1 ? 'place is' : 'places are'} left`);
@@ -97,7 +137,7 @@ const quote = async (eventId, user, rawPeople, { alsoInCart = 0 } = {}) => {
         event,
         people,
         label: `${event.title} (pre-booking)`,
-        detail: `${people} ${people === 1 ? 'ticket' : 'tickets'} - 25% now; ₹${s.balance} due when booking opens on ${istDate(event.bookingOpensAt)}`,
+        detail: `${people} ${people === 1 ? 'ticket' : 'tickets'} - 25% now, refundable if you cancel before ${istDate(refundableUntil(event))}; ₹${s.balance} due when booking opens`,
         amount: s.deposit,
     };
 };
@@ -151,8 +191,9 @@ const findMine = async (prebookingId, user) => {
 const balanceBlocker = (p, event, now = new Date()) => {
     if (p.status === 'CONFIRMED') return 'These tickets are already paid in full';
     if (p.status === 'LAPSED') return 'This pre-booking lapsed because the rest was not paid in time';
+    if (p.status === 'CANCELLED') return 'This pre-booking was cancelled';
     if (!event || event.status !== 'ACTIVE' || event.endDate < now) return 'This event is no longer running';
-    if (phaseOf(event, now) === 'PREBOOK') return `You can pay the rest once booking opens on ${istDate(event.bookingOpensAt)}`;
+    if (phaseOf(event, now) !== 'OPEN') return `You can pay the rest once booking opens on ${istDate(bookingOpensAt(event))}`;
     const due = balanceDueAt(event);
     if (due && now >= due) return 'The time to pay the rest has passed';
     return null;
@@ -228,8 +269,9 @@ const confirm = async (prebookingId, user, { paidByOrder }) => {
 const lapseDue = async (now = new Date()) => {
     const eventIds = await Prebooking.distinct('eventId', { status: 'HELD' });
     if (!eventIds.length) return 0;
-    const cutoff = new Date(now.getTime() - PAY_WINDOW_HOURS * HOUR);
-    const due = await Event.find({ _id: { $in: eventIds }, bookingOpensAt: { $lte: cutoff } }, '_id title').lean();
+    // Payment window closed: opening (start - 45 days) + 48 h <= now, i.e. start <= now + 45 days - 48 h
+    const cutoff = new Date(now.getTime() + SALE_OPENS_DAYS * DAY - PAY_WINDOW_HOURS * HOUR);
+    const due = await Event.find({ _id: { $in: eventIds }, startDate: { $lte: cutoff } }, '_id title').lean();
     let lapsed = 0;
     for (const event of due) {
         const held = await Prebooking.find({ eventId: event._id, status: 'HELD' }, '_id people').lean();
@@ -249,7 +291,7 @@ const lapseDue = async (now = new Date()) => {
 /** The account's pre-bookings, newest first, with what can be done with each. */
 const mine = async (user, now = new Date()) => {
     const list = await Prebooking.find({ userId: user._id }).sort({ createdAt: -1 }).limit(50).lean();
-    const events = await Event.find({ _id: { $in: [...new Set(list.map((p) => String(p.eventId)))] } }, 'title slug venue city startDate endDate bookingOpensAt status').lean();
+    const events = await Event.find({ _id: { $in: [...new Set(list.map((p) => String(p.eventId)))] } }, 'title slug kind ticketPrice venue city startDate endDate status').lean();
     const byId = new Map(events.map((e) => [String(e._id), e]));
     return list.map((p) => {
         const event = byId.get(String(p.eventId));
@@ -262,10 +304,15 @@ const mine = async (user, now = new Date()) => {
             deposit: p.deposit,
             balance: p.balance,
             status: p.status,
-            bookingOpensAt: event?.bookingOpensAt,
+            bookingOpensAt: event ? bookingOpensAt(event) : null,
             balanceDueAt: event ? balanceDueAt(event) : null,
+            refundableUntil: event ? refundableUntil(event) : null,
             canPayBalance: p.status === 'HELD' && !why,
             waitingReason: why,
+            canCancel: p.status === 'HELD' && Boolean(event) && now < new Date(event.startDate),
+            refundIfCancelled: p.status === 'HELD' && event ? cancelRefund(p, event, now) : 0,
+            refunded: p.status === 'CANCELLED' ? p.refund?.amount || 0 : 0,
+            cancelledAt: p.cancelledAt,
             passId: p.passId,
             createdAt: p.createdAt,
         };
@@ -289,8 +336,11 @@ const statsFor = async (eventIds) => {
                 held: { $sum: { $cond: [{ $eq: ['$status', 'HELD'] }, '$people', 0] } },
                 confirmed: { $sum: { $cond: [{ $eq: ['$status', 'CONFIRMED'] }, '$people', 0] } },
                 lapsed: { $sum: { $cond: [{ $eq: ['$status', 'LAPSED'] }, '$people', 0] } },
-                // deposits not yet part of a full ticket (held, or kept after a lapse)
-                openDeposits: { $sum: { $cond: [{ $ne: ['$status', 'CONFIRMED'] }, '$deposit', 0] } },
+                cancelled: { $sum: { $cond: [{ $eq: ['$status', 'CANCELLED'] }, '$people', 0] } },
+                // deposits not yet part of a full ticket (held, kept after a lapse, or kept on a late cancel)
+                openDeposits: {
+                    $sum: { $cond: [{ $ne: ['$status', 'CONFIRMED'] }, { $subtract: ['$deposit', { $ifNull: ['$refund.amount', 0] }] }, 0] },
+                },
             },
         },
     ]);
@@ -298,38 +348,129 @@ const statsFor = async (eventIds) => {
 };
 
 /**
- * Host form: checks the "booking opens" date. It is only for paid public events, must be in the
- * future, and must leave the 48-hour payment window before the event starts.
+ * Sends the deposit refund recorded on a cancelled pre-booking, once. Same pattern as pass
+ * refunds: a lease so two senders never overlap, and the reference written when it is paid.
  */
-const validateOpening = (value, { ticketPrice, startDate }, now = new Date()) => {
-    const at = new Date(value);
-    if (Number.isNaN(at.getTime())) throw badRequest('Choose a valid "booking opens" date and time');
-    if (!(Number(ticketPrice) > 0)) throw badRequest('Pre-booking is only for paid events: set a ticket price or remove the booking opening date');
-    if (at <= now) throw badRequest('The booking opening date must be in the future');
-    if (at.getTime() + PAY_WINDOW_HOURS * HOUR > new Date(startDate).getTime()) {
-        throw badRequest(`Booking must open at least ${PAY_WINDOW_HOURS} hours before the event starts, so pre-bookers have time to pay the rest`);
+const sendRefund = async (prebookingId) => {
+    const p = await Prebooking.findOneAndUpdate(
+        {
+            _id: prebookingId,
+            status: 'CANCELLED',
+            'refund.amount': { $gt: 0 },
+            'refund.reference': { $exists: false },
+            $or: [{ 'refund.leaseUntil': { $exists: false } }, { 'refund.leaseUntil': { $lt: new Date() } }],
+        },
+        { $set: { 'refund.leaseUntil': new Date(Date.now() + 5 * 60000) } },
+        { returnDocument: 'after' }
+    ).lean();
+    if (!p) return false;
+    // Required here, not at the top: order.service requires this file
+    const Order = require('../order/order.model');
+    const { gateway } = require('../order/payment');
+    const order = p.depositOrderId ? await Order.findById(p.depositOrderId, 'payment.reference').lean() : null;
+    let r;
+    try {
+        r = await gateway().refund({ amount: p.refund.amount, reference: order?.payment?.reference, idempotencyKey: `prebook-refund:${p._id}` });
+    } catch (err) {
+        await Prebooking.updateOne({ _id: p._id }, { $set: { 'refund.pending': true }, $unset: { 'refund.leaseUntil': 1 } }).catch(() => {});
+        throw err;
     }
-    return at;
+    const marked = await Prebooking.updateOne(
+        { _id: p._id, 'refund.reference': { $exists: false } },
+        { $set: { 'refund.reference': r.reference }, $unset: { 'refund.pending': 1, 'refund.leaseUntil': 1 } }
+    );
+    if (marked.modifiedCount && p.depositOrderId) await Order.updateOne({ _id: p.depositOrderId }, { $inc: { refunded: p.refund.amount } });
+    return true;
 };
 
-const hasAny = (eventId) => Prebooking.exists({ eventId });
+/** Retries deposit refunds the gateway refused earlier (called by the order sweep). */
+const retryRefunds = async () => {
+    let sent = 0;
+    for (const p of await Prebooking.find({ 'refund.pending': true }, '_id').limit(50).lean()) {
+        try {
+            if (await sendRefund(p._id)) sent += 1;
+        } catch (e) {
+            console.error(`[prebook] refund retry for ${p._id} failed: ${e.message}`);
+        }
+    }
+    return sent;
+};
+
+/**
+ * Cancels a pre-booking that is still HELD (a paid-in-full one is cancelled as a ticket from
+ * the passbook). The seats go back on sale. Before the 45-day mark the 25% deposit is refunded;
+ * from then on it is kept.
+ */
+const cancel = async (prebookingId, user, now = new Date()) => {
+    const p = await findMine(prebookingId, user);
+    if (p.status === 'CONFIRMED') throw badRequest('These tickets are paid in full: cancel the ticket from your passbook instead');
+    if (p.status === 'LAPSED') throw badRequest('This pre-booking has already lapsed');
+    if (p.status === 'CANCELLED') throw badRequest('This pre-booking is already cancelled');
+    const event = await Event.findById(p.eventId);
+    if (!event || now >= new Date(event.startDate)) throw badRequest('This event has already started');
+    const amount = cancelRefund(p, event, now);
+    // One flip: a cancel cannot race a balance payment or the lapse sweep
+    const locked = await Prebooking.findOneAndUpdate(
+        { _id: p._id, userId: user._id, status: 'HELD' },
+        { $set: { status: 'CANCELLED', cancelledAt: now, refund: { amount } } },
+        { returnDocument: 'after' }
+    );
+    if (!locked) throw conflict('This pre-booking was just paid or has lapsed');
+    await Event.updateOne({ _id: event._id, attendeesCount: { $gte: locked.people } }, { $inc: { attendeesCount: -locked.people } });
+    realtime.notify(['public', 'control'], 'tickets', { eventId: String(event._id) });
+    audit.record({
+        actor: user,
+        action: 'PREBOOKING_CANCELLED',
+        targetType: 'Event',
+        targetId: event._id,
+        summary: `${user.name} cancelled a pre-booking of ${locked.people} for "${event.title}"${amount ? `, ₹${amount} deposit refunded` : ', deposit kept'}`,
+    });
+    let pending = false;
+    if (amount > 0) {
+        try {
+            await sendRefund(locked._id);
+        } catch (err) {
+            pending = true; // marked pending; the sweep sends it
+            console.error(`[prebook] refund for ${locked._id} failed: ${err.message}`);
+        }
+    }
+    return {
+        message: amount
+            ? `Pre-booking cancelled. Your ₹${amount} deposit ${pending ? 'will be refunded shortly' : 'is being refunded'}.`
+            : 'Pre-booking cancelled. The deposit is not refunded within 45 days of the event.',
+        refund: amount,
+        pending,
+    };
+};
+
+/** Any pre-booking still holding seats or paid in full (cancelled and lapsed ones do not count). */
+const hasAny = (eventId) => Prebooking.exists({ eventId, status: { $in: ['HELD', 'CONFIRMED'] } });
 
 module.exports = {
     PREBOOK_MAX,
     DEPOSIT_SHARE,
     PAY_WINDOW_HOURS,
+    PREBOOK_OPENS_DAYS,
+    SALE_OPENS_DAYS,
+    takesPrebooking,
+    prebookOpensAt,
+    bookingOpensAt,
+    refundableUntil,
     phaseOf,
     balanceDueAt,
+    cancelRefund,
+    withWindow,
     split,
     quote,
     create,
     balanceQuote,
     confirm,
+    cancel,
+    retryRefunds,
     lapseDue,
     mine,
     myCount,
     statsFor,
-    validateOpening,
     hasAny,
     istDate,
 };

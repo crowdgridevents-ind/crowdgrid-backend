@@ -463,6 +463,7 @@ const sweep = async (now = new Date()) => {
         }
     }
     refunds += await require('../pass/cancel.service').retryPassRefunds();
+    refunds += await prebook.retryRefunds(); // deposits of pre-bookings cancelled before the 45-day mark
     // Razorpay payments nobody reported back (tab closed, no webhook): ask Razorpay
     let reconciled = 0;
     try {

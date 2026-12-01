@@ -15,10 +15,14 @@ const realtime = require('../../utils/realtime');
 const v = require('../../utils/validate');
 const prebook = require('./prebook.service');
 
-/** While an event is in its pre-booking phase, tickets cannot be bought outright. */
+/** Paid public events go on sale 45 days before they start; before that only pre-booking (60 to 45 days) is open. */
 const assertOnSale = (event) => {
-    if (prebook.phaseOf(event) === 'PREBOOK') {
-        throw badRequest(`Tickets go on sale on ${prebook.istDate(event.bookingOpensAt)}. Until then you can pre-book by paying 25% now.`);
+    const phase = prebook.phaseOf(event);
+    if (phase === 'PREBOOK') {
+        throw badRequest(`Tickets go on sale on ${prebook.istDate(prebook.bookingOpensAt(event))}. Until then you can pre-book by paying 25% now.`);
+    }
+    if (phase === 'SOON') {
+        throw badRequest(`Pre-booking for this event opens on ${prebook.istDate(prebook.prebookOpensAt(event))}, 60 days before it starts.`);
     }
 };
 
@@ -37,7 +41,7 @@ const list = async ({ kind } = {}) => {
     filter.kind = kind && String(kind).toUpperCase() !== 'CORPORATE' ? String(kind).toUpperCase() : { $ne: 'CORPORATE' };
     // Public events disappear from listings once they are over
     filter.$or = [{ kind: { $ne: 'PUBLIC' } }, { endDate: { $gte: new Date() } }];
-    const events = await Event.find(filter).sort({ isFlagship: -1, startDate: 1 }).lean();
+    const events = (await Event.find(filter).sort({ isFlagship: -1, startDate: 1 }).lean()).map(prebook.withWindow);
 
     const yatraIds = events.filter((e) => e.kind === 'YATRA').map((e) => e._id);
     if (!yatraIds.length) return events;
@@ -101,13 +105,15 @@ const registeredCount = async (event) => {
 
 const get = async (idOrSlug) => {
     const event = (await findEvent(idOrSlug)).toObject();
-    const out = { ...event, registered: await registeredCount(event) };
-    if (event.kind === 'PUBLIC' && event.bookingOpensAt) {
+    const out = { ...prebook.withWindow(event), registered: await registeredCount(event) };
+    if (prebook.takesPrebooking(event)) {
         out.prebook = {
             phase: prebook.phaseOf(event),
             depositShare: prebook.DEPOSIT_SHARE,
             maxPerAccount: prebook.PREBOOK_MAX,
             payWindowHours: prebook.PAY_WINDOW_HOURS,
+            opensAt: prebook.prebookOpensAt(event),
+            refundableUntil: prebook.refundableUntil(event),
             balanceDueAt: prebook.balanceDueAt(event),
         };
     }
@@ -227,10 +233,6 @@ const create = async (body, user) => {
             data.organiserName = org;
             data.organiserVerified = true;
         }
-    }
-    if (data.kind === 'PUBLIC') {
-        const opens = body?.bookingOpensAt;
-        if (opens !== undefined && opens !== null && opens !== '') data.bookingOpensAt = prebook.validateOpening(opens, data);
     }
     const event = await Event.create(data);
     const out = event.toObject();
@@ -492,27 +494,16 @@ const update = async (id, body, user) => {
     if (data.capacity !== undefined && Number(data.capacity) < event.attendeesCount) {
         throw badRequest(`Capacity cannot be below the ${event.attendeesCount} people already registered`);
     }
-    // "Booking opens" date: '' or null clears it. Once anyone has pre-booked, it is fixed,
-    // because pre-bookers were promised that date and the 48-hour window after it.
-    let unsetOpening = false;
-    if (event.kind === 'PUBLIC' && body && 'bookingOpensAt' in body) {
-        const raw = body.bookingOpensAt;
-        const next = raw === '' || raw === null ? null : new Date(raw);
-        const same = (next ? next.getTime() : null) === (event.bookingOpensAt ? event.bookingOpensAt.getTime() : null);
-        if (!same) {
-            if (await prebook.hasAny(event._id)) throw badRequest('People have already pre-booked this event, so the booking opening date cannot change');
-            if (next) data.bookingOpensAt = prebook.validateOpening(raw, { ticketPrice: data.ticketPrice ?? event.ticketPrice, startDate: data.startDate ?? event.startDate });
-            else unsetOpening = true;
+    // Pre-booking dates are counted back from the start date, and pre-bookers were promised them
+    // (refund before the 45-day mark), so a pre-booked event cannot move or become free
+    if (event.kind === 'PUBLIC' && (data.startDate !== undefined || data.ticketPrice !== undefined) && (await prebook.hasAny(event._id))) {
+        if (data.startDate !== undefined && new Date(data.startDate).getTime() !== new Date(event.startDate).getTime()) {
+            throw badRequest('People have pre-booked this event, so its start date cannot change');
         }
-    } else if (event.kind === 'PUBLIC' && event.bookingOpensAt && (data.startDate || data.ticketPrice !== undefined)) {
-        // Moving the event or making it free must still leave a valid pre-booking window
-        if (Number(data.ticketPrice ?? event.ticketPrice) <= 0 && (await prebook.hasAny(event._id))) {
-            throw badRequest('People have pre-booked this event, so it cannot be made free');
-        }
-        if (prebook.phaseOf(event) === 'PREBOOK') prebook.validateOpening(event.bookingOpensAt, { ticketPrice: data.ticketPrice ?? event.ticketPrice, startDate: data.startDate ?? event.startDate });
+        if (Number(data.ticketPrice ?? event.ticketPrice) <= 0) throw badRequest('People have pre-booked this event, so it cannot be made free');
     }
     event.set(data);
-    if (unsetOpening) event.bookingOpensAt = undefined;
+    if (event.kind === 'PUBLIC' && event.bookingOpensAt) event.bookingOpensAt = undefined; // old host-set date: no longer used
     await event.save();
     const out = event.toObject();
     delete out.accessCode;
@@ -654,7 +645,8 @@ const hostedEvents = async (user) => {
     ]);
     const byEvent = new Map(counts.map((c) => [String(c._id), c]));
     const pre = await prebook.statsFor(events.map((e) => e._id));
-    return events.map((e) => {
+    return events.map((raw) => {
+        const e = prebook.withWindow(raw);
         const c = byEvent.get(String(e._id));
         const p = pre.get(String(e._id));
         // Tickets are booked online only: every place taken is a pass in someone's passbook
@@ -666,7 +658,9 @@ const hostedEvents = async (user) => {
             refunded: c?.refunded || 0,
             // deposits of pre-bookings that are not full tickets yet (held) or never will be (lapsed) are revenue too
             revenue: sold * (e.ticketPrice || 0) + (c?.keptOnCancel || 0) + (p?.openDeposits || 0),
-            ...(p || e.bookingOpensAt ? { prebooked: { held: p?.held || 0, confirmed: p?.confirmed || 0, lapsed: p?.lapsed || 0 }, bookingPhase: prebook.phaseOf(e) } : {}),
+            ...(p || prebook.takesPrebooking(e)
+                ? { prebooked: { held: p?.held || 0, confirmed: p?.confirmed || 0, lapsed: p?.lapsed || 0, cancelled: p?.cancelled || 0 }, bookingPhase: prebook.phaseOf(e) }
+                : {}),
         };
     });
 };
