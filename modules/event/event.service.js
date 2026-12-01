@@ -36,27 +36,57 @@ const findEvent = async (idOrSlug, projection) => {
 
 /** Event cards for the landing page, with live stats for yatra hubs. */
 /**
- * The public events list is the same for every visitor and is read on almost every page,
- * so it is kept for LIST_TTL_MS and rebuilt after that or as soon as any event changes
- * (clearListCache, called after every write to /api/events). Seat and bed counts in the
- * list can therefore be up to 20 s old; bookings themselves are always checked live.
+ * Public event data (the list on almost every page, and each event's page) is the same for
+ * every visitor, so it is cached in memory:
+ *   - fresh for FRESH_MS: answered at once;
+ *   - older, up to STALE_MS: still answered at once, and rebuilt in the background
+ *     (stale-while-revalidate), so a visitor never waits for the database;
+ *   - concurrent requests share one database read; a failed read is not kept;
+ *   - any write to /api/events clears it (clearListCache), so changes show immediately.
+ * Seat and bed counts shown can be a little behind; bookings are always checked live.
  */
-const LIST_TTL_MS = 20 * 1000;
-const listCache = new Map(); // kind -> { at, promise }
-const clearListCache = () => listCache.clear();
-
-const list = async ({ kind } = {}) => {
-    const key = kind ? String(kind).toUpperCase() : '*';
-    const hit = listCache.get(key);
-    if (hit && Date.now() - hit.at < LIST_TTL_MS) return hit.promise;
-    // concurrent requests share one database read; a failed read is not kept
-    const promise = buildList({ kind }).catch((err) => {
-        listCache.delete(key);
-        throw err;
-    });
-    listCache.set(key, { at: Date.now(), promise });
-    return promise;
+const FRESH_MS = 20 * 1000;
+const STALE_MS = 15 * 60 * 1000; // the keep-awake ping refreshes it every 10 minutes
+const makeCache = () => {
+    const entries = new Map(); // key -> { at, value?, pending? }
+    const refresh = (key, build) => {
+        const entry = entries.get(key) || {};
+        if (entry.pending) return entry.pending;
+        const pending = build().then(
+            (value) => {
+                entries.set(key, { at: Date.now(), value });
+                return value;
+            },
+            (err) => {
+                const keep = entries.get(key);
+                if (keep && 'value' in keep) entries.set(key, { at: keep.at, value: keep.value });
+                else entries.delete(key);
+                throw err;
+            }
+        );
+        entries.set(key, { ...entry, pending });
+        return pending;
+    };
+    const read = (key, build) => {
+        const entry = entries.get(key);
+        const age = entry && 'value' in entry ? Date.now() - entry.at : Infinity;
+        if (age < FRESH_MS) return Promise.resolve(entry.value);
+        if (age < STALE_MS) {
+            refresh(key, build).catch((err) => console.warn(`[events cache] background refresh failed: ${err.message}`));
+            return Promise.resolve(entry.value);
+        }
+        return refresh(key, build);
+    };
+    return { read, clear: () => entries.clear() };
 };
+const listCache = makeCache();
+const eventCache = makeCache();
+const clearListCache = () => {
+    listCache.clear();
+    eventCache.clear();
+};
+
+const list = ({ kind } = {}) => listCache.read(kind ? String(kind).toUpperCase() : '*', () => buildList({ kind }));
 
 const buildList = async ({ kind } = {}) => {
     const filter = { status: 'ACTIVE' };
@@ -130,7 +160,10 @@ const registeredCount = async (event) => {
     return n;
 };
 
-const get = async (idOrSlug) => {
+// One event's public page; cached like the list (see makeCache). Unknown ids are not cached.
+const get = (idOrSlug) => eventCache.read(String(idOrSlug), () => buildGet(idOrSlug));
+
+const buildGet = async (idOrSlug) => {
     const event = (await findEvent(idOrSlug)).toObject();
     const out = { ...prebook.withWindow(event), registered: await registeredCount(event) };
     if (prebook.takesPrebooking(event)) {
