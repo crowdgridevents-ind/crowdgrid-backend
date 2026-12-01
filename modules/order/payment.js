@@ -43,7 +43,7 @@ const simulated = {
         if (method === 'UPI') {
             const id = String(upiId || '').trim().toLowerCase();
             if (!UPI_RE.test(id)) return fail('Enter a valid UPI ID, e.g. name@okaxis');
-            if (id === 'fail@upi') return fail('Payment declined by the bank (test UPI ID)');
+            if (id === 'fail@upi' || id === 'failure@razorpay') return fail('Payment declined by the bank (test UPI ID)');
             return { ok: true, account: id, reference: `SIMUPI${crypto.randomBytes(5).toString('hex').toUpperCase()}` };
         }
         if (method === 'CARD') {
@@ -98,4 +98,4 @@ const gateway = () => {
     return providers[name] || simulated;
 };
 
-module.exports = { gateway, providerName, luhnOk };
+module.exports = { gateway, providerName, luhnOk, simulated };
