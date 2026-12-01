@@ -1,4 +1,5 @@
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const passes = require('./pass.service');
 const cancellation = require('./cancel.service');
 const { requireAuth, requirePermission } = require('../../middleware/auth');
@@ -16,6 +17,21 @@ router.get('/my-qr', requireAuth, async (req, res) => {
 });
 router.post('/my-qr/reset', requireAuth, async (req, res) => {
     res.json(await passes.myQr(req.user, { reset: true }));
+});
+
+// Public, no login: what a pass QR is (opened when a normal phone camera scans it).
+// Read only, never redeems. Own tighter limit so nobody can sweep codes.
+const viewLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { valid: false, message: 'Too many look-ups. Please wait a minute and try again.' },
+});
+router.get('/view/:code', viewLimiter, async (req, res) => {
+    const { status, body } = await passes.viewQr(String(req.params.code || ''));
+    res.set('Cache-Control', 'no-store');
+    res.status(status).json(body);
 });
 
 // Ground staff QR scanner. Body: { qr, service?: ANY|FOOD|LODGING|TRANSIT|ENTRY|VOLUNTEER, passId? }

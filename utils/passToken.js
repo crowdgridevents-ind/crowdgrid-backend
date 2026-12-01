@@ -99,4 +99,21 @@ const checkLive = (parsed, nonce, nowMs = Date.now()) => {
 const isUserQr = (payload) => typeof payload === 'string' && (payload.trim().startsWith(`${USER_PREFIX}.`) || payload.trim().startsWith(`${LIVE_PREFIX}.`));
 const isLiveQr = (payload) => typeof payload === 'string' && payload.trim().startsWith(`${LIVE_PREFIX}.`);
 
-module.exports = { encode, decode, newNonce, encodeUser, decodeUser, isUserQr, isLiveQr, liveKey, liveCode, encodeLive, parseLive, checkLive, currentWindow, LIVE_PERIOD_S };
+/**
+ * QR images hold a web link (https://<site>/v/<code>) so a phone's normal camera opens
+ * a page that shows the pass. Gate scanners read that same link: this returns the bare
+ * code inside it. A bare code (old screenshots, printed copies, typed in) passes through.
+ */
+const fromScan = (payload) => {
+    if (typeof payload !== 'string') return payload;
+    const text = payload.trim();
+    const m = text.match(/\/v\/([^/?#\s]+)/);
+    if (!m) return text;
+    try {
+        return decodeURIComponent(m[1]);
+    } catch {
+        return m[1];
+    }
+};
+
+module.exports = { fromScan, encode, decode, newNonce, encodeUser, decodeUser, isUserQr, isLiveQr, liveKey, liveCode, encodeLive, parseLive, checkLive, currentWindow, LIVE_PERIOD_S };

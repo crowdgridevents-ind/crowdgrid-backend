@@ -325,7 +325,72 @@ const cancelPass = async (passId, session = null, extra = {}) => {
 
 const requireQr = (qr) => {
     if (typeof qr !== 'string' || !qr.trim()) throw badRequest('QR payload is required');
-    return qr.trim();
+    return passToken.fromScan(qr);
 };
 
-module.exports = { issuePass, toClient, listMine, scan, cancelPass, requireQr, myQr, SERVICE_TYPES };
+/**
+ * Public "what is this QR?" page: anyone who scans a pass QR with a normal phone camera
+ * lands on /v/<code> and sees who it belongs to and what it is for. Read only: it never
+ * redeems anything. Shows the holder's name, never the phone, payment or refund.
+ */
+const PUBLIC_DETAILS = ['location', 'beds', 'people', 'menu', 'guests', 'checkIn', 'checkOut', 'date', 'gate', 'fare', 'sessions', 'trust', 'domain', 'startTime', 'endTime', 'venue', 'organiser', 'prebooked'];
+const publicDetails = (d = {}) => Object.fromEntries(PUBLIC_DETAILS.filter((k) => d[k] !== undefined && d[k] !== null && d[k] !== '').map((k) => [k, d[k]]));
+
+const passState = (p, now = Date.now()) => {
+    if (p.status !== 'ACTIVE') return p.status;
+    if (new Date(p.validUntil).getTime() < now) return 'EXPIRED';
+    if (new Date(p.validFrom).getTime() > now) return 'UPCOMING';
+    return 'ACTIVE';
+};
+
+const publicPass = (p) => ({
+    type: p.type,
+    title: p.title,
+    subtitle: p.subtitle,
+    event: p.eventId && p.eventId.title ? { title: p.eventId.title, city: p.eventId.city } : undefined,
+    details: publicDetails(p.details),
+    state: passState(p),
+    validFrom: p.validFrom,
+    validUntil: p.validUntil,
+    redeemedAt: p.redeemedAt,
+});
+
+const viewQr = async (raw) => {
+    const qr = passToken.fromScan(raw);
+    const invalid = { status: 404, body: { valid: false, message: 'This QR code is not a valid CrowdGrid pass.' } };
+    if (typeof qr !== 'string' || !qr) return invalid;
+
+    if (passToken.isUserQr(qr)) {
+        let holder;
+        let expired = false;
+        if (passToken.isLiveQr(qr)) {
+            const parsed = passToken.parseLive(qr);
+            if (!parsed) return invalid;
+            holder = await User.findById(parsed.userId).select('name isActive +qrNonce').lean();
+            if (!holder || !holder.isActive || !holder.qrNonce) return invalid;
+            const check = passToken.checkLive(parsed, holder.qrNonce);
+            if (check === 'FAKE') return invalid;
+            expired = check === 'EXPIRED';
+        } else {
+            const decoded = passToken.decodeUser(qr);
+            if (!decoded) return invalid;
+            holder = await User.findById(decoded.userId).select('name isActive +qrNonce').lean();
+            if (!holder || !holder.isActive || holder.qrNonce !== decoded.nonce) return invalid;
+        }
+        const now = new Date();
+        const list = await Pass.find({ userId: holder._id, status: 'ACTIVE', validUntil: { $gte: now } })
+            .populate('eventId', 'title city')
+            .sort({ validFrom: 1 })
+            .limit(30)
+            .lean();
+        return { status: 200, body: { valid: true, kind: 'PERSON', holder: { name: holder.name }, expired, passes: list.map(publicPass) } };
+    }
+
+    const decoded = passToken.decode(qr);
+    if (!decoded) return invalid;
+    const pass = await Pass.findById(decoded.passId).populate('userId', 'name').populate('eventId', 'title city').lean();
+    if (!pass || pass.nonce !== decoded.nonce) return invalid;
+    return { status: 200, body: { valid: true, kind: 'PASS', holder: { name: pass.userId?.name }, pass: publicPass(pass) } };
+};
+
+module.exports = { issuePass, toClient, listMine, scan, cancelPass, requireQr, viewQr, SERVICE_TYPES, myQr };

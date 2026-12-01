@@ -446,6 +446,17 @@ const at = (day, hhmm) => istDateTime(day, hhmm);
         assert.ok(t.isUserQr(qr) && t.isLiveQr(qr) && !t.isLiveQr(t.encodeUser(uid, 'n1')));
     });
 
+    await check('QR as a web link: the scanner reads the code inside /v/<code>; bare codes still work', () => {
+        process.env.QR_SECRET = process.env.QR_SECRET || 'unit-test-secret';
+        const t = require('../utils/passToken');
+        const pass = { _id: '6650a1b2c3d4e5f6a7b8c9d0', nonce: 'n-1' };
+        const code = t.encode(pass);
+        for (const s of [code, `https://crowdgridevents.vercel.app/v/${code}`, `https://x.app/v/${encodeURIComponent(code)}?a=1#b`]) {
+            assert.deepEqual(t.decode(t.fromScan(s)), { passId: pass._id, nonce: 'n-1' });
+        }
+        assert.equal(t.decode(t.fromScan(`https://x.app/v/${code.slice(0, -1)}A`)), null);
+    });
+
     await check('Impossible dates are refused (31 Feb, 31 Apr, month 13), real ones accepted', () => {
         const { isDateString } = require('../utils/time');
         for (const bad of ['2026-02-31', '2026-04-31', '2026-13-05', '2026-00-10', '2027-02-29']) assert.equal(isDateString(bad), false, bad);
