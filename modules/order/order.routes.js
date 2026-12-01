@@ -15,6 +15,22 @@ const payAttempts = rateLimit({
     message: { message: 'Too many payment attempts. Please wait 15 minutes.' },
 });
 
+// Test UPI QR (Razorpay test keys only): the scanned link opens a page that needs no login.
+// The random token in the link is the permission; it works for one order for 10 minutes.
+const qrAttempts = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Too many attempts. Please wait a few minutes.' },
+});
+router.get('/upi-qr/:token', qrAttempts, async (req, res) => {
+    res.json(await orders.upiQrInfo(req.params.token));
+});
+router.post('/upi-qr/:token', qrAttempts, async (req, res) => {
+    res.json(await orders.answerUpiQr(req.params.token, req.body?.decision));
+});
+
 router.use(requireAuth);
 
 // POST /api/orders  { items: [{ kind: 'LODGING'|'TRANSIT', refId, input }] }
@@ -34,6 +50,11 @@ router.get('/payment-config', (req, res) => {
 // Razorpay step 1: the Razorpay order Checkout opens with. Step 2 is POST /:id/pay with what Checkout returned.
 router.post('/:id/razorpay', requirePermission('booking:create'), payAttempts, async (req, res) => {
     res.json(await orders.startPayment(req.params.id, req.user));
+});
+
+// Test UPI QR for an unpaid order (Razorpay test keys only)
+router.post('/:id/upi-qr', requirePermission('booking:create'), payAttempts, async (req, res) => {
+    res.json(await orders.startUpiQr(req.params.id, req.user));
 });
 
 router.get('/:id', async (req, res) => {

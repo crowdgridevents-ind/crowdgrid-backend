@@ -92,4 +92,22 @@ const mobile = (countryCode, value, label, { required = false } = {}) => {
     return { countryCode: cc, phone: n };
 };
 
-module.exports = { KINDS, LIMITS, text, int, pincode, mobile };
+const KEYBOARD_RUNS = ['qwert', 'werty', 'asdfg', 'sdfgh', 'dfghj', 'fghjk', 'ghjkl', 'zxcvb', 'xcvbn', 'cvbnm', 'abcde', 'bcdef'];
+
+/** Clearly not a real name: a letter 4+ times in a row, keyboard runs, or Latin words without vowels. Same rules as the frontend. */
+const looksLikeGibberish = (value) => {
+    const v = String(value ?? '').trim().toLowerCase();
+    if (/(\p{L})\1{3,}/u.test(v)) return true;
+    if (/^[a-z\s.'-]+$/.test(v) && !/[aeiouy]/.test(v)) return true;
+    if (KEYBOARD_RUNS.some((run) => v.replace(/\s/g, '').includes(run))) return true;
+    return v.split(/[\s.'-]+/).some((w) => /^[a-z]+$/.test(w) && ((w.length >= 5 && !/[aeiouy]/.test(w)) || /[^aeiouy]{5,}/.test(w)));
+};
+
+/** A person's full name: letters only (any script), 2-80 characters, not gibberish. */
+const personName = (value, label) => {
+    const v = text(value, label, 'personName', { required: true });
+    if (looksLikeGibberish(v)) throw badRequest(`${label} does not look like a real name`);
+    return v;
+};
+
+module.exports = { KINDS, LIMITS, text, int, pincode, mobile, looksLikeGibberish, personName };
