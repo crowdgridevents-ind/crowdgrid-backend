@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const Order = require('./order.model');
-const { gateway, providerName } = require('./payment');
+const { gateway, providerName, simulated } = require('./payment');
 const rzp = require('./razorpay');
 const lodging = require('../lodging/lodging.service');
 const transit = require('../transit/transit.service');
@@ -151,7 +151,11 @@ const fulfil = async (order, user) => {
 const pay = async (orderId, user, body = {}) => {
     const order = await findMine(orderId, user);
     // Real payments: the customer has already paid in Razorpay Checkout; check it and finish
-    if (order.total > 0 && providerName() === 'RAZORPAY') return payWithRazorpay(order, user, body);
+    // Test UPI: Razorpay runs UPI QR and app payments only with live keys, so while the keys are test keys
+    // a UPI payment can be practised with the demo gateway. Never available with live keys.
+    const testUpi = order.total > 0 && providerName() === 'RAZORPAY' && rzp.isTestMode()
+        && String(body.method || '').toUpperCase() === 'UPI' && body.testUpi === true;
+    if (order.total > 0 && providerName() === 'RAZORPAY' && !testUpi) return payWithRazorpay(order, user, body);
     const now = new Date();
     if (order.status === 'PENDING' && order.expiresAt && order.expiresAt <= now) {
         await Order.updateOne({ _id: order._id, status: 'PENDING' }, { $set: { status: 'CANCELLED', 'payment.lastError': 'Expired before payment' } });
@@ -173,7 +177,7 @@ const pay = async (orderId, user, body = {}) => {
     const result =
         locked.total === 0
             ? { ok: true, account: '-', reference: `FREE${String(locked._id).slice(-8).toUpperCase()}` }
-            : await gateway().charge({
+            : await (testUpi ? simulated : gateway()).charge({
                   amount: locked.total,
                   method,
                   upiId: body.upiId,
@@ -185,7 +189,7 @@ const pay = async (orderId, user, body = {}) => {
         await Order.updateOne({ _id: locked._id }, { $set: { status: 'PENDING', 'payment.lastError': result.message } });
         throw new HttpError(402, result.message);
     }
-    return markPaidAndFulfil(locked, user, result, method, locked.total === 0 ? 'NONE' : gateway().name);
+    return markPaidAndFulfil(locked, user, result, method, locked.total === 0 ? 'NONE' : testUpi ? simulated.name : gateway().name);
 };
 
 /**
@@ -229,7 +233,7 @@ const markPaidAndFulfil = async (locked, user, result, method, provider) => {
 const paymentConfig = () => {
     const provider = providerName();
     if (provider !== 'RAZORPAY') return { provider: 'SIMULATED' };
-    return { provider, ready: rzp.configured(), keyId: rzp.keyId(), testMode: rzp.isTestMode() };
+    return { provider, ready: rzp.configured(), keyId: rzp.keyId(), testMode: rzp.isTestMode(), testUpi: rzp.isTestMode() };
 };
 
 const ownerOf = async (order) => {
