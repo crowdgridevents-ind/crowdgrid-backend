@@ -6,6 +6,14 @@ const { requireAuth, requirePermission } = require('../../middleware/auth');
 
 const router = express.Router();
 
+// Any change made through /api/events (create, edit, archive, codes, registrations)
+// clears the cached public list once the change has been written.
+router.use((req, res, next) => {
+    if (req.method !== 'GET') res.on('finish', () => res.statusCode < 400 && events.clearListCache());
+    next();
+});
+
+
 // Access-code guessing: 5 wrong codes per user per 15 minutes (correct codes don't count)
 const codeAttempts = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -41,12 +49,20 @@ router.post('/prebookings/:prebookingId/cancel', requireAuth, async (req, res) =
     res.json(await prebook.cancel(req.params.prebookingId, req.user));
 });
 
+// Public event data may be reused by the browser for 15 s and served stale for a minute
+// while it refreshes: moving between pages does not ask the server again.
+const SHORT_PUBLIC_CACHE = 'public, max-age=15, stale-while-revalidate=60';
+
 router.get('/', async (req, res) => {
-    res.json(await events.list({ kind: req.query.kind && String(req.query.kind) }));
+    const list = await events.list({ kind: req.query.kind && String(req.query.kind) });
+    res.set('Cache-Control', SHORT_PUBLIC_CACHE);
+    res.json(list);
 });
 
 router.get('/:id', async (req, res) => {
-    res.json(await events.get(req.params.id));
+    const event = await events.get(req.params.id);
+    res.set('Cache-Control', SHORT_PUBLIC_CACHE);
+    res.json(event);
 });
 
 // Kind-specific permission (public vs corporate) is checked inside the service

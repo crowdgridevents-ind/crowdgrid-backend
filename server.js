@@ -76,6 +76,8 @@ app.post('/api/payments/razorpay/webhook', express.raw({ type: '*/*', limit: '20
     }
 });
 app.use(express.json({ limit: '100kb' }));
+// JSON responses of 1 KB or more are sent compressed (Brotli or gzip)
+app.use(require('./utils/compress').compressJson);
 app.use(sanitize);
 if (process.env.NODE_ENV !== 'test') app.use(morgan('dev'));
 
