@@ -36,6 +36,11 @@ router.get('/prebookings/mine', requireAuth, async (req, res) => {
     res.json(await prebook.mine(req.user));
 });
 
+// Cancel a pre-booking: the 25% deposit is refunded if more than 45 days are left before the event
+router.post('/prebookings/:prebookingId/cancel', requireAuth, async (req, res) => {
+    res.json(await prebook.cancel(req.params.prebookingId, req.user));
+});
+
 router.get('/', async (req, res) => {
     res.json(await events.list({ kind: req.query.kind && String(req.query.kind) }));
 });

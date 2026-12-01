@@ -192,6 +192,21 @@ async function main() {
         attendeesCount: 12,
         ticketPrice: 199,
     }));
+    // 52 days out: inside the 60-to-45-day pre-booking window, so it shows "Pre-book for 25%"
+    await Event.create(pub({
+        title: 'Godavari Deepotsav: Lamp Festival Seating',
+        slug: 'godavari-deepotsav-seating',
+        category: 'SPIRITUAL',
+        description: 'Reserved riverside seating for the Godavari Deepotsav, when thousands of lamps are floated at Ramkund at dusk. Each seat comes with a clay diya and prasad. Pre-book now with 25%; the rest is due when tickets go on sale.',
+        venue: 'Ramkund Ghat, Gate 1',
+        address: 'Ramkund, Panchavati, Nashik',
+        pincode: '422003',
+        location: { lat: 20.0062, lng: 73.7893 },
+        startDate: istDateTime(addDays(today, 52), '18:00'),
+        endDate: istDateTime(addDays(today, 52), '20:30'),
+        capacity: 120,
+        ticketPrice: 400,
+    }));
     await Event.create(pub({
         title: 'Panchavati Heritage Walk',
         slug: 'panchavati-heritage-walk',
