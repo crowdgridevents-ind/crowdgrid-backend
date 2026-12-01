@@ -9,6 +9,7 @@ const sosSchema = new mongoose.Schema(
         eventId: { type: mongoose.Schema.Types.ObjectId, ref: 'Event' },
         type: { type: String, enum: SOS_TYPES, default: 'GENERAL' },
         message: { type: String, maxlength: 300 },
+        messageUnclear: { type: Boolean, default: false }, // the note looked like random keys; kept, but flagged for responders
         location: {
             lat: Number,
             lng: Number,

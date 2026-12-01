@@ -33,7 +33,10 @@ const PILGRIMS_PER_VOLUNTEER = Math.max(Number(process.env.PILGRIMS_PER_VOLUNTEE
 const MIN_PER_SECTOR = 2;
 const HOUR = 3600 * 1000;
 
-const text = (s, max) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const text = (s, max) => {
+    if (s !== undefined && s !== null && typeof s !== 'string') throw badRequest('Send text, not a list or an object');
+    return String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+};
 const idOrThrow = (id, what) => {
     if (!mongoose.isValidObjectId(id)) throw notFound(`${what} not found`);
     return String(id);

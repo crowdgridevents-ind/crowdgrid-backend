@@ -16,7 +16,8 @@ const KINDS = {
     // Registration numbers and similar codes
     code: { re: /^[A-Za-z0-9][A-Za-z0-9 ./-]*$/, hint: 'letters, numbers and / . - only' },
     // Free text (titles, descriptions): anything printable, no control characters
-    text: { re: /^[^\p{Cc}]*$/su, hint: 'no control characters' },
+    // Free text (titles, descriptions): anything printable, plus line breaks and tabs in multi-line boxes
+    text: { re: /^(?:[^\p{Cc}]|[\t\n\r])*$/su, hint: 'no control characters' },
 };
 
 /** Field limits, one place for every form (keep in sync with the frontend). */
@@ -55,14 +56,17 @@ const text = (value, label, rule, { required = false } = {}) => {
     const kind = KINDS[r.kind || 'text'];
     if (value !== undefined && value !== null && typeof value !== 'string' && typeof value !== 'number') throw badRequest(`${label} must be text`);
     const raw = value === undefined || value === null ? '' : String(value);
-    const v = r.kind === 'text' ? raw.trim() : squash(raw);
+    // one Unicode form (NFC) so the same Devanagari word is always stored the same way;
+    // free text keeps its line breaks (at most one blank line in a row), other kinds become one line
+    const nfc = raw.normalize('NFC');
+    const v = r.kind === 'text' ? nfc.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : squash(nfc);
     if (!v) {
         if (required) throw badRequest(`${label} is required`);
         return undefined;
     }
     if (v.length < (r.min || 0)) throw badRequest(`${label} needs at least ${r.min} characters`);
     if (v.length > r.max) throw badRequest(`${label} can be at most ${r.max} characters`);
-    if (!kind.re.test(v)) throw badRequest(`${label} can contain ${kind.hint}`);
+    if (!kind.re.test(v)) throw badRequest(r.kind === 'text' || !r.kind ? `${label} has a hidden control character. Retype it` : `${label} can contain ${kind.hint}`);
     const junk = textQualityError(v, label, qualityOf(r));
     if (junk) throw badRequest(junk);
     return v;

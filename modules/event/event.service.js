@@ -195,7 +195,7 @@ const validatePublic = (data, user) => {
     data.contactCountryCode = contact?.countryCode;
     data.contactPhone = contact?.phone;
     if (data.location !== undefined) data.location = cleanLocation(data.location);
-    data.hostName = v.text(String(data.hostName ?? '').slice(0, 80), 'Host name', { min: 2, max: 80, kind: 'text', quality: 'place' }) || user.name;
+    data.hostName = v.text(data.hostName, 'Host name', { min: 2, max: 80, kind: 'text', quality: 'place' }) || user.name;
     data.attendeesCount = 0;
     return data;
 };
@@ -336,11 +336,11 @@ const validateCorporate = (data) => {
 /** Cleans the session list from the create form; gives each session a stable code. */
 const normaliseSessions = (sessions) =>
     (Array.isArray(sessions) ? sessions : [])
-        .filter((s) => s && String(s.title || '').trim())
+        .filter((s) => s && (typeof s.title !== 'string' || s.title.trim())) // a non-text title reaches v.text and gets a 400
         .slice(0, 20)
         .map((s, i) => ({
             code: `S${i + 1}`,
-            title: v.text(String(s.title).slice(0, 120), `Session ${i + 1} title`, { min: 2, max: 120, kind: 'text', quality: 'title' }),
+            title: v.text(s.title, `Session ${i + 1} title`, { min: 2, max: 120, kind: 'text', quality: 'title' }),
             kind: s.kind === 'MEAL' ? 'MEAL' : 'SESSION',
             time: s.time ? String(s.time).slice(0, 10) : undefined,
         }));

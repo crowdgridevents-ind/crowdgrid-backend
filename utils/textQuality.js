@@ -19,15 +19,18 @@
 
 const PROFILES = {
     // People's names and cities
-    name: { letterRun: 4, digitRun: 0, unitRepeats: 4, keyRun: 5, noVowelWord: 5, consonantRun: 6, wordRepeat: 3, minLetters: 2, minWordLength: 2 },
+    name: { letterRun: 4, digitRun: 0, unitRepeats: 4, keyRun: 5, madeUpNumber: 'any', noVowelWord: 5, consonantRun: 6, wordRepeat: 3, minLetters: 2, alwaysLetters: true, minWordLength: 2 },
     // Venues, addresses, organisations, camps
-    place: { letterRun: 5, digitRun: 7, unitRepeats: 4, keyRun: 5, noVowelWord: 7, consonantRun: 6, wordRepeat: 3, minLetters: 2, symbolShare: 0.4, symbolRun: 4, mostlyDigits: { min: 8, perLetter: 2 } },
+    // (one letter is enough: "A-12/3", "H-12"; phone numbers, PIN codes and dates are not counted as "mostly numbers")
+    place: { letterRun: 5, digitRun: 7, unitRepeats: 4, keyRun: 5, madeUpNumber: 'whole', noVowelWord: 7, consonantRun: 6, wordRepeat: 3, minLetters: 1, alwaysLetters: true, symbolShare: 0.4, symbolRun: 4, mostlyDigits: { min: 8, perLetter: 2 } },
     // Titles of events, programmes, pilgrimages
-    title: { letterRun: 5, digitRun: 6, unitRepeats: 4, keyRun: 5, noVowelWord: 7, consonantRun: 6, wordRepeat: 3, minLetters: 2, symbolShare: 0.4, symbolRun: 4, mostlyDigits: { min: 6, perLetter: 1 }, dominantWord: 0.5 },
-    // Descriptions, notes, reasons, messages
-    text: { letterRun: 6, digitRun: 8, unitRepeats: 4, keyRun: 5, noVowelWord: 7, consonantRun: 6, wordRepeat: 4, minLetters: 1, symbolShare: 0.4, symbolRun: 5, mostlyDigits: { min: 10, perLetter: 3 }, dominantWord: 0.5 },
-    // SOS notes: someone in trouble may type fast; only plain key-mashing is caught
-    lenient: { letterRun: 10, digitRun: 12, unitRepeats: 8, keyRun: 7, noVowelWord: 0, consonantRun: 0, wordRepeat: 0, minLetters: 0, symbolShare: 0.7, symbolRun: 8 },
+    title: { letterRun: 5, digitRun: 6, unitRepeats: 4, keyRun: 5, madeUpNumber: 'any', noVowelWord: 7, consonantRun: 6, wordRepeat: 3, minLetters: 2, alwaysLetters: true, symbolShare: 0.4, symbolRun: 4, mostlyDigits: { min: 6, perLetter: 1 }, dominantWord: 0.7 },
+    // Descriptions, notes, reasons, messages. Chants repeat words ("Radhe Radhe Radhe Radhe",
+    // "Har Har Mahadev"), so only 6 of the same word in a row, or one word filling most of a long text, counts.
+    text: { letterRun: 6, digitRun: 8, unitRepeats: 4, keyRun: 5, madeUpNumber: 'whole', noVowelWord: 7, consonantRun: 6, wordRepeat: 6, minLetters: 1, symbolShare: 0.4, symbolRun: 8, mostlyDigits: { min: 10, perLetter: 3 }, dominantWord: 0.7 },
+    // SOS notes: someone in trouble may type fast. Nothing is ever dropped or refused here; this only
+    // decides whether the note is marked "unclear" for the responders.
+    lenient: { letterRun: 10, digitRun: 0, unitRepeats: 8, keyRun: 7, madeUpNumber: 0, noVowelWord: 0, consonantRun: 0, wordRepeat: 0, minLetters: 0, symbolShare: 0.7, symbolRun: 12 },
     // Registration numbers and similar codes: only runs of one character
     code: { letterRun: 6, digitRun: 8, unitRepeats: 0, keyRun: 0, noVowelWord: 0, consonantRun: 0, wordRepeat: 0, minLetters: 0 },
 };
@@ -67,11 +70,18 @@ const textQualityError = (value, label, profile = 'text') => {
 
     const letters = (plain.match(/\p{L}/gu) || []).length;
     const digits = (plain.match(/\p{N}/gu) || []).length;
+    // phone numbers (+91 98220 12345, 0253-2345678), dates (12/08/2027), times (06:30): normal in notes
+    const ordinaryNumbers = plain
+        .replace(/\+?\d[\d\s-]{6,}\d/g, (m) => (m.replace(/\D/g, '').length <= 13 ? ' ' : m)) // up to 13 digits, as with a country code
+        .replace(/\b\d{1,4}[/:.-]\d{1,2}(?:[/:.-]\d{2,4})?\b/g, ' ');
+    const looseDigits = (ordinaryNumbers.match(/\p{N}/gu) || []).length;
     // a run of one symbol ("!!!", "...") counts once here; long runs have their own rule below
     const symbols = [...plain.replace(/([^\p{L}\p{M}\p{N}\s])\1+/gu, '$1')].filter((c) => SYMBOL.test(c)).length;
 
     // 1. some real letters
-    if (p.minLetters && letters < p.minLetters && (p.minLetters > 1 || v.length > 6)) {
+    // (a note that is only dates, times or a phone number is fine: "12/08 06:30", "98220 12345")
+    const onlyOrdinaryNumbers = digits > 0 && !/\p{N}/u.test(ordinaryNumbers);
+    if (p.minLetters && letters < p.minLetters && (p.alwaysLetters || (v.length > 6 && !onlyOrdinaryNumbers))) {
         return `${label} needs real words, not only numbers or symbols`;
     }
 
@@ -96,11 +106,13 @@ const textQualityError = (value, label, profile = 'text') => {
         return `${label} has too many symbols. Use words`;
     }
 
-    // 4. a short piece repeated (hahahahaha, asdasdasdasd, 1212121212)
+    // 4. a short piece repeated inside one word (hahahahaha, asdasdasdasd, 1212121212)
     if (p.unitRepeats) {
-        const compact = lower.replace(/\s+/g, '');
-        const m = new RegExp(`(.{2,4}?)\\1{${p.unitRepeats - 1},}`, 'u').exec(compact);
-        if (m) return `${label} repeats "${m[1]}" over and over`;
+        const unit = new RegExp(`(\\S{2,4}?)\\1{${p.unitRepeats - 1},}`, 'u');
+        for (const w of lower.split(/\s+/)) {
+            const m = unit.exec(w);
+            if (m) return `${label} repeats "${m[1]}" over and over`;
+        }
     }
 
     // 5. keys pressed in a row (qwerty, asdfgh) inside a word or as spaced letters, and numbers
@@ -113,7 +125,12 @@ const textQualityError = (value, label, profile = 'text') => {
         }
         const run = keyboardRun(lower.replace(/[^a-z]/g, ''), Math.max(p.keyRun, 6));
         if (run) return `${label} looks like keys pressed in a row ("${show(run)}"). Type real words`;
-        const count = (lower.match(/\d+/g) || []).find((n) => n.length >= 6 && keyboardRun(n, n.length) === n);
+    }
+    // a number that is only a count (123456, 987654): anywhere in names and titles, but in notes and
+    // addresses only when it is the whole entry, since real phone numbers can hold such a run
+    if (p.madeUpNumber) {
+        const nums = p.madeUpNumber === 'whole' ? (/^\d+$/.test(v) ? [v] : []) : lower.match(/\d+/g) || [];
+        const count = nums.find((n) => n.length >= 6 && keyboardRun(n, n.length) === n);
         if (count) return `${label} has a made-up number ("${show(count)}")`;
     }
 
@@ -137,15 +154,15 @@ const textQualityError = (value, label, profile = 'text') => {
             if (n >= p.wordRepeat) return `${label} repeats the word "${show(words[i])}" too many times`;
         }
     }
-    if (p.dominantWord && words.length >= 6) {
-        const counts = {};
-        for (const w of words) if (w.length >= 2) counts[w] = (counts[w] || 0) + 1;
-        const [top, n] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0] || [];
+    if (p.dominantWord && words.length >= 8) {
+        const counts = new Map();
+        for (const w of words) if (w.length >= 2) counts.set(w, (counts.get(w) || 0) + 1);
+        const [top, n] = [...counts].sort((a, b) => b[1] - a[1])[0] || [];
         if (n / words.length > p.dominantWord) return `${label} repeats the word "${show(top)}" too many times`;
     }
 
     // 8. mostly numbers where words are expected
-    if (p.mostlyDigits && digits >= p.mostlyDigits.min && digits > letters * p.mostlyDigits.perLetter) {
+    if (p.mostlyDigits && looseDigits >= p.mostlyDigits.min && looseDigits > letters * p.mostlyDigits.perLetter) {
         return `${label} is mostly numbers. Describe it in words`;
     }
 
