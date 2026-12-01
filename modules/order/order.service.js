@@ -12,6 +12,16 @@ const audit = require('../audit/audit.service');
 const { HttpError, badRequest, notFound, conflict } = require('../../utils/httpError');
 const realtime = require('../../utils/realtime');
 const { groupSize } = require('../../utils/limits');
+const { personName } = require('../../utils/validate');
+const crypto = require('crypto');
+
+/** Names of the people a ticket or bus pass is for: optional, but when sent there must be one valid name per person. */
+const guestNamesFor = (raw, people) => {
+    const list = raw.input?.guestNames;
+    if (list === undefined || list === null) return {};
+    if (!Array.isArray(list) || list.length !== people) throw badRequest(`Enter one name for each of the ${people} ${people === 1 ? 'person' : 'people'}`);
+    return { guestNames: list.map((n, i) => personName(n, people === 1 ? 'Name' : `Name of person ${i + 1}`)) };
+};
 
 const MAX_ITEMS = 10;
 const ORDER_TTL_MIN = 15; // an unpaid order (and its server-side prices) lapses after this
@@ -37,12 +47,12 @@ const priceItem = async (raw, user, inCart = null) => {
     if (kind === 'TRANSIT') {
         const people = groupSize(raw.input?.people, 'people on one bus pass');
         const q = await transit.quote(refId, people, raw.input?.date ? String(raw.input.date) : undefined);
-        return { kind, refId, input: { people, date: q.day }, label: q.label, detail: q.detail, amount: q.amount };
+        return { kind, refId, input: { people, date: q.day, ...guestNamesFor(raw, people) }, label: q.label, detail: q.detail, amount: q.amount };
     }
     if (kind === 'EVENT') {
         const people = groupSize(raw.input?.people, 'tickets');
         const q = await events.quote(refId, user, people);
-        return { kind, refId, input: { people }, label: q.label, detail: q.detail, amount: q.amount };
+        return { kind, refId, input: { people, ...guestNamesFor(raw, people) }, label: q.label, detail: q.detail, amount: q.amount };
     }
     if (kind === 'PREBOOK') {
         // Several pre-booking lines for one event in the same cart must stay within the limit together
@@ -50,7 +60,7 @@ const priceItem = async (raw, user, inCart = null) => {
         const already = inCart?.get(key) || 0;
         const q = await prebook.quote(refId, user, raw.input?.people, { alsoInCart: already });
         inCart?.set(key, already + q.people);
-        return { kind, refId, input: { people: q.people }, label: q.label, detail: q.detail, amount: q.amount };
+        return { kind, refId, input: { people: q.people, ...guestNamesFor(raw, q.people) }, label: q.label, detail: q.detail, amount: q.amount };
     }
     if (kind === 'BALANCE') {
         const key = `balance:${refId}`;
@@ -64,6 +74,10 @@ const priceItem = async (raw, user, inCart = null) => {
 
 const toView = (order, passes = []) => {
     const o = order.toObject ? order.toObject() : order;
+    if (o.payment) {
+        const { qrTokenHash, ...payment } = o.payment; // eslint-disable-line no-unused-vars
+        o.payment = payment;
+    }
     return { ...o, passes: passes.map(toClient) };
 };
 
@@ -117,6 +131,11 @@ const fulfil = async (order, user) => {
             if (res.existing) throw new Error('You already had a pass for this today');
             item.status = 'ISSUED';
             item.passId = res.pass._id;
+            // Who the pass is for, shown on the pass as "Guests" (camps already store their guest names)
+            if (item.kind !== 'LODGING' && item.input?.guestNames?.length) {
+                await Pass.updateOne({ _id: res.pass._id }, { $set: { 'details.guests': item.input.guestNames } });
+                if (res.pass.details) res.pass.details.guests = item.input.guestNames;
+            }
             if (item.kind === 'BALANCE') item.prebookingId = item.refId;
         } catch (err) {
             item.status = 'FAILED';
@@ -485,4 +504,65 @@ const sweep = async (now = new Date()) => {
     return { expired: expired.modifiedCount, unstuck: stuck.modifiedCount, finished, refunds, reconciled, lapsed };
 };
 
-module.exports = { create, pay, get, mine, cancel, sweep, paymentConfig, startPayment, handleWebhook, reconcileRazorpay, ORDER_TTL_MIN, STUCK_PAYMENT_MIN };
+/* ------------------------------------------------------------- Test UPI QR */
+// Razorpay shows real UPI QR codes only with live keys. While the keys are test keys, checkout shows its
+// own QR: it links to a CrowdGrid page where the payer approves or declines, like in a UPI app.
+// The link carries a random token (only its hash is stored) that works for one order for 10 minutes.
+
+const QR_TTL_MIN = 10;
+const hashToken = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+const requireTestUpi = () => {
+    if (providerName() !== 'RAZORPAY' || !rzp.isTestMode()) throw badRequest('Test UPI QR is only available while Razorpay test keys are in use');
+};
+
+/** Makes the QR for an unpaid order of the user. A new QR replaces the old one. */
+const startUpiQr = async (orderId, user) => {
+    requireTestUpi();
+    const order = await findMine(orderId, user);
+    if (order.status === 'PAID') throw conflict('This order is already paid');
+    if (order.status !== 'PENDING' || (order.expiresAt && order.expiresAt <= new Date())) throw conflict('This order has expired. Please check out again.');
+    const token = crypto.randomBytes(24).toString('base64url');
+    const expiresAt = new Date(Math.min(Date.now() + QR_TTL_MIN * 60000, order.expiresAt ? order.expiresAt.getTime() : Infinity));
+    await Order.updateOne({ _id: order._id }, { $set: { 'payment.qrTokenHash': hashToken(token), 'payment.qrExpiresAt': expiresAt }, $unset: { 'payment.lastError': 1 } });
+    return { token, expiresAt, amount: order.total };
+};
+
+const orderForToken = async (token) => {
+    requireTestUpi();
+    if (!/^[A-Za-z0-9_-]{20,64}$/.test(String(token || ''))) throw notFound('This payment link is not valid');
+    const order = await Order.findOne({ 'payment.qrTokenHash': hashToken(token) });
+    if (!order) throw notFound('This payment link is not valid or was replaced by a newer QR code');
+    return order;
+};
+
+/** What the scanned link shows: who is paid, how much, for what. No personal details. */
+const upiQrInfo = async (token) => {
+    const order = await orderForToken(token);
+    const expired = order.status === 'PENDING' && order.payment?.qrExpiresAt && order.payment.qrExpiresAt <= new Date();
+    return {
+        payee: 'CrowdGrid',
+        amount: order.total,
+        items: order.items.map((i) => i.label),
+        status: order.status === 'PAID' ? 'PAID' : expired ? 'EXPIRED' : order.status,
+        expiresAt: order.payment?.qrExpiresAt,
+        lastError: order.payment?.lastError,
+    };
+};
+
+/** The payer approves or declines on the scanned page. Approving pays the order with the demo gateway. */
+const answerUpiQr = async (token, decision) => {
+    const order = await orderForToken(token);
+    if (order.status === 'PAID') return { status: 'PAID' };
+    if (order.payment?.qrExpiresAt && order.payment.qrExpiresAt <= new Date()) throw new HttpError(410, 'This QR code has expired. Make a new one on the payment page.');
+    if (String(decision).toUpperCase() !== 'APPROVE') {
+        await Order.updateOne({ _id: order._id, status: 'PENDING' }, { $set: { 'payment.lastError': 'Payment declined in the UPI app (test)' } });
+        return { status: 'DECLINED' };
+    }
+    const owner = await User.findById(order.userId);
+    if (!owner) throw notFound('Order not found');
+    await pay(order._id, owner, { method: 'UPI', upiId: 'scan@upiqr', testUpi: true });
+    await Order.updateOne({ _id: order._id }, { $unset: { 'payment.qrTokenHash': 1 } }); // one payment per QR
+    return { status: 'PAID' };
+};
+
+module.exports = { create, pay, get, mine, cancel, sweep, paymentConfig, startPayment, handleWebhook, reconcileRazorpay, startUpiQr, upiQrInfo, answerUpiQr, ORDER_TTL_MIN, STUCK_PAYMENT_MIN };

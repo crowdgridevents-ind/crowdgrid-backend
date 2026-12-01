@@ -47,6 +47,8 @@ const orderSchema = new mongoose.Schema(
             refundPending: Boolean, // the refund call failed; staff or a retry must send it
             refundPendingAmount: Number, // how much of `refunded` is still owed (pass cancellations refund themselves)
             refundLeaseUntil: Date,
+            qrTokenHash: String, // test-mode UPI QR: sha256 of the token in the QR link (the token itself is never stored)
+            qrExpiresAt: Date,
             refundKey: String, // idempotency key of the owed refund: the same on every retry, new when the amount changes // one retry at a time: set while a refund call is in flight
         },
         refunded: { type: Number, default: 0 }, // items that could not be issued after payment
