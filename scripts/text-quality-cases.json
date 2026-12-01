@@ -1,0 +1,88 @@
+{
+  "_about": "Shared fixtures for utils/textQuality.js and crowdgrid-frontend/src/lib/textQuality.js. ok = must be accepted, bad = must be rejected.",
+  "ok": {
+    "name": [
+      "Rucha Bhanap", "Aayush Maurya", "Shantaram Mayekar", "Shubham Surve",
+      "A. P. J. Abdul Kalam", "Mary O'Brien", "Jean-Luc Picard", "Ng Wei", "Lakshmi", "Shyam",
+      "Prthvi Raj", "Aaron", "Mmm Rao", "Ram Ram Sharma", "Krishna Iyer", "Dr. Ananya Rao",
+      "Siddharth", "Zainab Shaikh", "Yash", "Om", "Bhagyashree", "Shraddha Kulkarni",
+      "राम", "सीता देवी", "श्रद्धा कुलकर्णी", "ज्ञानेश्वर महाराज", "गणेश पाटील", "आई",
+      "Nashik", "Trimbakeshwar", "Pune", "Mumbai", "नाशिक", "त्र्यंबकेश्वर"
+    ],
+    "place": [
+      "Ramkund Ghat", "Sector 2 - Tapovan Sadhugram", "Plot 12/3, Gangapur Road, Nashik 422013",
+      "Gate 4", "Hall B2", "Panchavati, Near Kalaram Temple", "MVP Samaj's College, Room 101",
+      "Shri Sai Seva Trust (Reg.)", "Tapovan #2", "NDRF Camp", "रामकुंड घाट", "पंचवटी, नाशिक",
+      "Flat 1001, Shivaji Nagar", "Gangapur Road 422005", "Kumbh Mela Ground"
+    ],
+    "title": [
+      "Simhastha Kumbh Mela 2027", "Pune Winter Classical Concert", "Maha Bhandara at Tapovan",
+      "Shahi Snan - Day 1", "Jai Shri Ram 🙏", "AI & ML Summit 2026", "Bye Bye Winter Fest",
+      "सिंहस्थ कुंभमेळा २०२७", "Ganesh Utsav", "Rhythms of India", "CCTV Training", "Q&A with the Collector"
+    ],
+    "text": [
+      "Gate 2 is closed. Send pilgrims to gate 4.",
+      "Heeeelp, my son is lost near the ghat!!!",
+      "Sooooo crowded here...",
+      "Procession passing until 11:00",
+      "11:00",
+      "OK",
+      "Call 9812345678 if you find him.",
+      "Wearing a red shirt and blue jeans, about 120 cm tall.",
+      "Very very very important: carry water.",
+      "Jai Jai Jai",
+      "Ha ha, that was fun",
+      "Dates: 12/12/2026 to 14/12/2026",
+      "मुलगा हरवला आहे, लाल शर्ट घातला आहे",
+      "कृपया मदत करा, घाटाजवळ गर्दी आहे",
+      "बच्चा खो गया है, नीली टी-शर्ट पहनी है",
+      "Wheelchair user, needs ramp access at gate 3",
+      "Visually impaired, travelling with a guide",
+      "Deaf; please write, do not call",
+      "Hearing aid lost near counter 5",
+      "Uses a white cane. Please guide to the exit.",
+      "₹500 per person, 2 meals included",
+      "https://crowdgridevents.vercel.app",
+      "The ID photo is not readable",
+      "Certificate is for a different trust",
+      "Need water 🙏🙏",
+      "Rhythms and strengths",
+      "SMS sent to all NDRF and PWD teams",
+      "Room 1-2-3",
+      "Version 2.0.1 released",
+      "First understanding of the route"
+    ],
+    "lenient": [
+      "Help help help help help",
+      "HELPPPPPP",
+      "!!!",
+      "lost child",
+      "मदत!!!",
+      "asdf",
+      "car accident near gate 2"
+    ],
+    "code": ["MH/12/2024-25", "TRUST-0042", "U12345MH2010PTC123456"]
+  },
+  "bad": {
+    "name": [
+      "WWWWWWWWW", "Raaaaam", "qwerty", "Asdfghjkl", "Zxcvb Patil", "Xkcdfg", "Bcdfgh",
+      "Ram Ram Ram", "A B", "J", "lalalala", "hahahaha", "रररररर", "ललललल", "abcdef", "q w e r t y"
+    ],
+    "place": [
+      "WWWWWWWWW", "qwerty hall", "Gate 444444444", "#####", "@#$%^&* Road", "88888888 88",
+      "Ghat Ghat Ghat", "1234567890 street", "asdasdasdasd", "Hall --------", "1", "!!"
+    ],
+    "title": [
+      "WWWWWWWWW", "Qwerty Fest", "Event!!!!!!", "Concert Concert Concert", "12345678",
+      "Event 99999999", "fun fun fun fun fun fun", "lol lol lol", "%%%%", "Xkcdfgh Festival"
+    ],
+    "text": [
+      "WWWWWWWWW", "aaaaaaaaaaaa", "qwertyuiop", "asdfghjkl", "zxcvbnm",
+      "help help help help", "!!!!!!!!!!", "@#$%^&*()", "12345678901234",
+      "hahahahahahaha", "asdasdasdasd", "0000000000", "spam spam spam spam spam spam",
+      "q w e r t y u i", "xkcdfghjvb", "?????", "......!!!!!!", "😀#$%^&*(@!"
+    ],
+    "lenient": ["qwertyuiopasdf", "@#$%^&*()!@#", "aaaaaaaaaaaaaaaa"],
+    "code": ["AAAAAAAAAA", "0000000000"]
+  }
+}

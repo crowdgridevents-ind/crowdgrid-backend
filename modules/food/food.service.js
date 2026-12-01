@@ -8,6 +8,7 @@ const { issuePass, toClient } = require('../pass/pass.service');
 const { istDate, istDateTime, isDateString } = require('../../utils/time');
 const { badRequest, notFound, conflict } = require('../../utils/httpError');
 const realtime = require('../../utils/realtime');
+const v = require('../../utils/validate');
 
 /** One token can feed a family: up to this many people per account per meal. */
 const { MAX_PER_ACCOUNT } = require('../../utils/limits');
@@ -63,7 +64,8 @@ const claim = async (slotId, user, { people = 1, names = [] } = {}) => {
     const guests = (Array.isArray(names) ? names : String(names || '').split(','))
         .map((n) => String(n).replace(/[^\p{L}\p{M} .'-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 60))
         .filter(Boolean)
-        .slice(0, count);
+        .slice(0, count)
+        .map((n, i) => v.text(n, `Name ${i + 1}`, 'personName'));
     const slot = await FoodSlot.findById(slotId).lean();
     if (!slot) throw notFound('Meal slot not found');
     const center = await FoodCenter.findById(slot.foodCenterId).lean();

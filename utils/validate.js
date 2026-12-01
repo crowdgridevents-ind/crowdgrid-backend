@@ -5,6 +5,7 @@
  */
 const { badRequest } = require('./httpError');
 const { phoneError, digits, DEFAULT_CC } = require('./phone');
+const { textQualityError } = require('./textQuality');
 
 /** Allowed characters per kind of text field. */
 const KINDS = {
@@ -20,17 +21,28 @@ const KINDS = {
 
 /** Field limits, one place for every form (keep in sync with the frontend). */
 const LIMITS = {
-    personName: { min: 2, max: 80, kind: 'name' },
-    city: { min: 2, max: 60, kind: 'name' },
-    title: { min: 3, max: 100, kind: 'text' },
-    venue: { min: 2, max: 120, kind: 'place' },
-    address: { min: 5, max: 200, kind: 'place' },
-    orgName: { min: 2, max: 120, kind: 'place' },
-    campName: { min: 2, max: 120, kind: 'place' },
-    regNumber: { min: 2, max: 40, kind: 'code' },
-    shortText: { min: 0, max: 120, kind: 'text' },
-    longText: { min: 0, max: 500, kind: 'text' },
+    personName: { min: 2, max: 80, kind: 'name', quality: 'name' },
+    city: { min: 2, max: 60, kind: 'name', quality: 'name' },
+    title: { min: 3, max: 100, kind: 'text', quality: 'title' },
+    venue: { min: 2, max: 120, kind: 'place', quality: 'place' },
+    address: { min: 5, max: 200, kind: 'place', quality: 'place' },
+    orgName: { min: 2, max: 120, kind: 'place', quality: 'place' },
+    campName: { min: 2, max: 120, kind: 'place', quality: 'place' },
+    regNumber: { min: 2, max: 40, kind: 'code', quality: 'code' },
+    shortText: { min: 0, max: 120, kind: 'text', quality: 'text' },
+    longText: { min: 0, max: 500, kind: 'text', quality: 'text' },
+    // rejection reasons, control-room notes and messages: real sentences
+    reason: { min: 5, max: 300, kind: 'text', quality: 'text' },
+    message: { min: 3, max: 280, kind: 'text', quality: 'text' },
+    // short labels: a duty post, a session or menu item
+    label: { min: 2, max: 80, kind: 'text', quality: 'title' },
+    // SOS notes: only plain key-mashing is caught, and the alert is never blocked by it
+    sosMessage: { min: 0, max: 300, kind: 'text', quality: 'lenient' },
 };
+
+/** Junk-text profile for a rule, by its kind when the rule names none. */
+const QUALITY_BY_KIND = { name: 'name', place: 'place', code: 'code', text: 'text' };
+const qualityOf = (r) => (r.quality === undefined ? QUALITY_BY_KIND[r.kind || 'text'] : r.quality);
 
 const squash = (s) => s.replace(/\s+/g, ' ').trim();
 
@@ -51,7 +63,16 @@ const text = (value, label, rule, { required = false } = {}) => {
     if (v.length < (r.min || 0)) throw badRequest(`${label} needs at least ${r.min} characters`);
     if (v.length > r.max) throw badRequest(`${label} can be at most ${r.max} characters`);
     if (!kind.re.test(v)) throw badRequest(`${label} can contain ${kind.hint}`);
+    const junk = textQualityError(v, label, qualityOf(r));
+    if (junk) throw badRequest(junk);
     return v;
+};
+
+/** A rejection reason the applicant will read: at least 5 characters of real words. */
+const rejectionReason = (value, who) => {
+    const raw = typeof value === 'string' ? value.trim() : '';
+    if (raw.length < 5) throw badRequest(`Give a reason for rejecting: ${who} sees it`);
+    return text(raw, 'Reason', 'reason', { required: true });
 };
 
 /** Whole number in [min, max]. Accepts numbers or digit-only strings; rejects 1e5, 2.5, "12abc". */
@@ -92,16 +113,8 @@ const mobile = (countryCode, value, label, { required = false } = {}) => {
     return { countryCode: cc, phone: n };
 };
 
-const KEYBOARD_RUNS = ['qwert', 'werty', 'asdfg', 'sdfgh', 'dfghj', 'fghjk', 'ghjkl', 'zxcvb', 'xcvbn', 'cvbnm', 'abcde', 'bcdef'];
-
-/** Clearly not a real name: a letter 4+ times in a row, keyboard runs, or Latin words without vowels. Same rules as the frontend. */
-const looksLikeGibberish = (value) => {
-    const v = String(value ?? '').trim().toLowerCase();
-    if (/(\p{L})\1{3,}/u.test(v)) return true;
-    if (/^[a-z\s.'-]+$/.test(v) && !/[aeiouy]/.test(v)) return true;
-    if (KEYBOARD_RUNS.some((run) => v.replace(/\s/g, '').includes(run))) return true;
-    return v.split(/[\s.'-]+/).some((w) => /^[a-z]+$/.test(w) && ((w.length >= 5 && !/[aeiouy]/.test(w)) || /[^aeiouy]{5,}/.test(w)));
-};
+/** True for text that is clearly not a real name (WWWW, qwerty, xkcdfg, lalala); same rules as every name field. */
+const looksLikeGibberish = (value) => Boolean(textQualityError(String(value ?? '').trim(), 'Name', 'name'));
 
 /** A person's full name: letters only (any script), 2-80 characters, not gibberish. */
 const personName = (value, label) => {
@@ -110,4 +123,4 @@ const personName = (value, label) => {
     return v;
 };
 
-module.exports = { KINDS, LIMITS, text, int, pincode, mobile, looksLikeGibberish, personName };
+module.exports = { KINDS, LIMITS, text, rejectionReason, textQualityError, int, pincode, mobile, looksLikeGibberish, personName };

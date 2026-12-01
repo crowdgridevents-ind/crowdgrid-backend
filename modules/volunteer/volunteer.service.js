@@ -11,6 +11,7 @@ const realtime = require('../../utils/realtime');
 const { ROLES } = require('../../config/roles');
 const { badRequest, notFound, conflict, forbidden } = require('../../utils/httpError');
 const { sniffDocument } = require('../host/host.service');
+const v = require('../../utils/validate');
 
 const MAX_ID_BYTES = 2 * 1024 * 1024;
 
@@ -72,7 +73,7 @@ const apply = async (user, body = {}, file = null) => {
             domain,
             sector: sector ? String(sector).slice(0, 80) : undefined,
             dates: days,
-            note: note ? String(note).slice(0, 500) : undefined,
+            note: v.text(note, 'Note', 'longText'),
             idType,
             idLast4: last4,
             idDocument: { data: file, contentType, size: file.length },
@@ -160,8 +161,7 @@ const verifyId = async (id, officer) => {
 const review = async (applicationId, reviewer, { decision, reason } = {}) => {
     if (!['APPROVED', 'REJECTED'].includes(decision)) throw badRequest('decision must be APPROVED or REJECTED');
     // the volunteer sees the reason, so it must be real words
-    if (decision === 'REJECTED' && (typeof reason !== 'string' || reason.trim().length < 5)) throw badRequest('Give a reason for rejecting: the volunteer sees it');
-    if (typeof reason === 'string') reason = reason.trim().slice(0, 300);
+    reason = decision === 'REJECTED' ? v.rejectionReason(reason, 'the volunteer') : undefined;
     const app = await VolunteerApplication.findById(applicationId);
     if (!app) throw notFound('Application not found');
     if (reviewer.role === ROLES.NGO_ADMIN && String(app.providerId) !== String(reviewer.providerId)) {

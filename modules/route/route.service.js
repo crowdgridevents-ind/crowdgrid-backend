@@ -8,6 +8,7 @@ const { haversine, buildAdjacency, dijkstra, aStar } = require('./pathfinding');
 const audit = require('../audit/audit.service');
 const realtime = require('../../utils/realtime');
 const { badRequest, notFound } = require('../../utils/httpError');
+const v = require('../../utils/validate');
 
 /**
  * Safest walking route to a ghat.
@@ -303,8 +304,7 @@ const plan = async ({ eventId, from, to, lat, lng } = {}) => {
 const setLane = async (user, laneId, { status, note } = {}) => {
     if (!laneIds.has(String(laneId))) throw notFound('Lane not found');
     if (!LANE_STATUS.includes(status)) throw badRequest(`Status must be one of ${LANE_STATUS.join(', ')}`);
-    const cleanNote = typeof note === 'string' ? note.trim().replace(/\s+/g, ' ') : '';
-    if (cleanNote.length > 120) throw badRequest('Note can be at most 120 characters');
+    const cleanNote = typeof note === 'string' ? v.text(note.replace(/\s+/g, ' '), 'Note', 'shortText') || '' : '';
     const event = await routeEvent();
     const row = await LaneStatus.findOneAndUpdate(
         { eventId: event._id, laneId },
