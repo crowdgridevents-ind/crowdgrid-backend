@@ -304,7 +304,8 @@ const plan = async ({ eventId, from, to, lat, lng } = {}) => {
 const setLane = async (user, laneId, { status, note } = {}) => {
     if (!laneIds.has(String(laneId))) throw notFound('Lane not found');
     if (!LANE_STATUS.includes(status)) throw badRequest(`Status must be one of ${LANE_STATUS.join(', ')}`);
-    const cleanNote = typeof note === 'string' ? v.text(note.replace(/\s+/g, ' '), 'Note', 'shortText') || '' : '';
+    // the note only matters while a lane is not normal (the box is hidden for Normal, and the note is cleared)
+    const cleanNote = status === 'NORMAL' || note === undefined || note === null ? '' : v.text(typeof note === 'string' ? note.replace(/\s+/g, ' ') : note, 'Note', 'shortText') || '';
     const event = await routeEvent();
     const row = await LaneStatus.findOneAndUpdate(
         { eventId: event._id, laneId },

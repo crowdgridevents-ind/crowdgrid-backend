@@ -97,8 +97,7 @@ const decide = async (id, reviewer, { decision, reason } = {}) => {
     if (!['APPROVED', 'REJECTED'].includes(decision)) throw badRequest('decision must be APPROVED or REJECTED');
     let rejectionReason;
     if (decision === 'REJECTED') {
-        if (typeof reason !== 'string' || reason.trim().length < 5) throw badRequest('Give a reason for rejecting: the organiser sees it');
-        rejectionReason = reason.trim().slice(0, 300);
+        rejectionReason = v.rejectionReason(reason, 'the organiser');
     }
     if (!mongoose.isValidObjectId(id)) throw notFound('Programme not found');
     if (decision === 'APPROVED') {

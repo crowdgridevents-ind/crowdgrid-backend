@@ -22,13 +22,16 @@ const cleanType = (type) => {
     if (!SosIncident.SOS_TYPES.includes(t)) throw badRequest('Choose what kind of help you need');
     return t;
 };
+/**
+ * The SOS note. An SOS is never refused or emptied because of its note: anything that is not
+ * text is ignored, a long note is cut to 300 characters, and a note that looks like random keys
+ * is kept but flagged `unclear`, so responders still see every word.
+ */
 const cleanMessage = (message) => {
-    if (message === undefined || message === null) return undefined;
-    const m = String(message).trim();
-    if (m.length > 300) throw badRequest('Keep the message under 300 characters');
-    // An SOS is never refused because of its note: key-mashing is dropped and the alert still goes out.
-    if (textQualityError(m, 'Message', 'lenient')) return undefined;
-    return m || undefined;
+    if (typeof message !== 'string' && typeof message !== 'number') return { message: undefined, unclear: false };
+    const m = String(message).normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (!m) return { message: undefined, unclear: false };
+    return { message: m, unclear: Boolean(textQualityError(m, 'Message', 'lenient')) };
 };
 
 const MAX_SOS_PER_WINDOW = 5;
@@ -36,7 +39,7 @@ const SOS_WINDOW_MIN = 10;
 
 const raise = async (user, { eventId, lat, lng, accuracy, type: rawType, message: rawMessage } = {}) => {
     const type = cleanType(rawType);
-    const message = cleanMessage(rawMessage);
+    const { message, unclear } = cleanMessage(rawMessage);
     const location = { lat: num(lat), lng: num(lng), accuracy: num(accuracy) };
     const hasGps = Number.isFinite(location.lat) && Number.isFinite(location.lng);
     if (hasGps && (Math.abs(location.lat) > 90 || Math.abs(location.lng) > 180)) throw badRequest('Invalid coordinates');
@@ -53,7 +56,7 @@ const raise = async (user, { eventId, lat, lng, accuracy, type: rawType, message
             // keep only the latest points so repeated presses cannot grow the document forever
             if (recent.locationHistory.length > MAX_HISTORY) recent.locationHistory.splice(0, recent.locationHistory.length - MAX_HISTORY);
         }
-        if (message) recent.message = message;
+        if (message) Object.assign(recent, { message, messageUnclear: unclear });
         if (type) recent.type = type; // the pilgrim can correct what kind of help they need
         await recent.save();
         realtime.notify(['control', 'volunteers'], 'sos', { action: 'location', id: String(recent._id) });
@@ -70,7 +73,7 @@ const raise = async (user, { eventId, lat, lng, accuracy, type: rawType, message
         latest.resolvedAt = undefined;
         latest.closedByUser = false;
         if (type) latest.type = type;
-        if (message) latest.message = message;
+        if (message) Object.assign(latest, { message, messageUnclear: unclear });
         if (hasGps) {
             latest.location = location;
             latest.locationHistory.push({ lat: location.lat, lng: location.lng, at: new Date() });
@@ -87,6 +90,7 @@ const raise = async (user, { eventId, lat, lng, accuracy, type: rawType, message
         eventId: mongoose.isValidObjectId(eventId) ? eventId : undefined,
         type: type || 'GENERAL',
         message,
+        messageUnclear: Boolean(message) && unclear,
         location: hasGps ? location : undefined,
         locationHistory: hasGps ? [{ lat: location.lat, lng: location.lng, at: new Date() }] : [],
     });

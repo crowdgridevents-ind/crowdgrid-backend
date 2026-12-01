@@ -162,8 +162,7 @@ const decide = async (id, reviewer, { decision, note, reason } = {}) => {
     if (!mongoose.isValidObjectId(id)) throw notFound('Request not found');
     if (!['APPROVED', 'REJECTED'].includes(decision)) throw badRequest('decision must be APPROVED or REJECTED');
     const reviewNote = v.text(note, 'Note', 'shortText');
-    const rejectionReason = decision === 'REJECTED' ? v.text(reason, 'Reason', 'shortText') : undefined;
-    if (decision === 'REJECTED' && (!rejectionReason || rejectionReason.length < 5)) throw badRequest('Give a reason for rejecting: the organisation sees it');
+    const rejectionReason = decision === 'REJECTED' ? v.rejectionReason(reason, 'the organisation') : undefined;
 
     const current = await HostApplication.findById(id).lean();
     if (!current) throw notFound('Request not found');

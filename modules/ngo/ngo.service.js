@@ -112,6 +112,17 @@ const adjustBeds = async (user, lodgingId, change) => {
     return updated;
 };
 
+const MAX_MENU_ITEMS = 30;
+/** The usual menu: a list or a comma-separated string of up to 30 dish names. */
+const menuItems = (menu) => {
+    if (menu === undefined || menu === null || menu === '') return [];
+    const list = Array.isArray(menu) ? menu : typeof menu === 'string' ? menu.split(',') : null;
+    if (!list || list.some((m) => typeof m !== 'string')) throw badRequest('Menu must be a list of dish names');
+    const items = list.map((m) => m.trim()).filter(Boolean);
+    if (items.length > MAX_MENU_ITEMS) throw badRequest(`List at most ${MAX_MENU_ITEMS} dishes on the menu`);
+    return items.map((m, i) => v.text(m, `Menu item ${i + 1}`, 'label'));
+};
+
 const addFoodCenter = async (user, body = {}) => {
     const provider = await resolveProvider(user, body.providerId);
     const center = await FoodCenter.create({
@@ -119,11 +130,7 @@ const addFoodCenter = async (user, body = {}) => {
         providerId: provider._id,
         name: v.text(body.name, 'Kitchen name', 'campName', { required: true }),
         sector: body.sector === undefined ? undefined : v.text(body.sector, 'Sector', 'campName'),
-        menu: (Array.isArray(body.menu) ? body.menu : String(body.menu || '').split(','))
-            .map((s) => String(s ?? '').trim())
-            .filter(Boolean)
-            .slice(0, 30)
-            .map((s, i) => v.text(s, `Menu item ${i + 1}`, 'label')),
+        menu: menuItems(body.menu),
         location: body.location,
     });
     return center.toObject();

@@ -61,11 +61,14 @@ const claim = async (slotId, user, { people = 1, names = [] } = {}) => {
     if (!Number.isInteger(count) || count < 1 || count > MAX_PEOPLE_PER_TOKEN) {
         throw badRequest(`One token can cover 1 to ${MAX_PEOPLE_PER_TOKEN} people`);
     }
-    const guests = (Array.isArray(names) ? names : String(names || '').split(','))
-        .map((n) => String(n).replace(/[^\p{L}\p{M} .'-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 60))
-        .filter(Boolean)
-        .slice(0, count)
-        .map((n, i) => v.text(n, `Name ${i + 1}`, 'personName'));
+    const list = Array.isArray(names) ? names : typeof names === 'string' ? names.split(',') : [];
+    if (list.some((n) => typeof n !== 'string')) throw badRequest('Names must be text');
+    // keep letters, spaces and . ' - inside a name; punctuation at either end is dropped ("-Raj" -> "Raj")
+    const guests = list
+        .map((n) => n.replace(/[^\p{L}\p{M} .'-]/gu, '').replace(/\s+/g, ' ').replace(/^[\s.'-]+|[\s.'-]+$/g, ''))
+        .filter(Boolean);
+    if (guests.length > count) throw badRequest(`You entered ${guests.length} names for ${count} ${count === 1 ? 'person' : 'people'}. Enter one name per person`);
+    guests.forEach((n, i) => v.text(n, `Name ${i + 1}`, { min: 2, max: 60, kind: 'name' }));
     const slot = await FoodSlot.findById(slotId).lean();
     if (!slot) throw notFound('Meal slot not found');
     const center = await FoodCenter.findById(slot.foodCenterId).lean();

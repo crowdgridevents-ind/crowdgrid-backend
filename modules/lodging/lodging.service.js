@@ -15,6 +15,7 @@ const { MAX_PER_ACCOUNT } = require('../../utils/limits');
 const nightsLib = require('./nights');
 const eventWindow = require('../../utils/eventWindow');
 const personNights = require('./personNights');
+const v = require('../../utils/validate');
 const MAX_BEDS_PER_USER = MAX_PER_ACCOUNT; // 5 beds per account on any one night
 
 /**
@@ -65,9 +66,9 @@ const parseStay = (event, checkIn, checkOut) => {
 
 /** One full name per bed (people staying in the tent). */
 const guestNamesFor = (guestNames, count) => {
-    const names = (Array.isArray(guestNames) ? guestNames : []).map((n) => String(n).trim()).filter(Boolean);
+    const list = Array.isArray(guestNames) ? guestNames : [];
+    const names = list.map((n, i) => v.text(n, list.length > 1 ? `Name of guest ${i + 1}` : 'Guest name', { min: 2, max: 60, kind: 'name' })).filter(Boolean);
     if (names.length !== count) throw badRequest(`Enter the name of each person staying (${count} name${count > 1 ? 's' : ''})`);
-    if (names.some((n) => n.length < 2 || n.length > 60)) throw badRequest('Each guest name must be 2 to 60 characters');
     return names;
 };
 

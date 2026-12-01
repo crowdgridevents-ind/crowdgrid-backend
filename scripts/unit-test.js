@@ -330,6 +330,14 @@ const at = (day, hhmm) => istDateTime(day, hhmm);
         assert.throws(() => v.rejectionReason(' no ', 'the volunteer'), /Give a reason for rejecting: the volunteer sees it/);
         assert.equal(v.rejectionReason('ID photo is blurred', 'the volunteer'), 'ID photo is blurred');
         assert.equal(v.textQualityError('HELPPPPPP near gate 2', 'Message', 'lenient'), '');
+        // found by the ECC review: multi-line text, phone numbers and dates in notes, chants, short address parts
+        assert.equal(v.text('Gate 2 closed.\r\nUse gate 4.', 'Message', 'message', { required: true }), 'Gate 2 closed.\nUse gate 4.');
+        assert.throws(() => v.text('bad\u0007bell', 'Message', 'message'), /hidden control character/);
+        assert.equal(v.text('Mob +91 98220 12345, free after 6 pm', 'Note', 'longText'), 'Mob +91 98220 12345, free after 6 pm');
+        assert.equal(v.text('Radhe Radhe Radhe Radhe', 'Note', 'longText'), 'Radhe Radhe Radhe Radhe');
+        assert.equal(v.text('A-12/3', 'Street / landmark', { min: 2, max: 200, kind: 'place' }), 'A-12/3');
+        assert.throws(() => v.text({ toString: 'x' }, 'Note', 'shortText'), /must be text/);
+        assert.equal(v.text('ज़ाकिर', 'Name', 'personName'), 'ज़ाकिर'.normalize('NFC'));
     });
 
     // ---------------------------------------------------------------- safest route (DSA)
