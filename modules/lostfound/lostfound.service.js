@@ -65,7 +65,8 @@ const list = async (viewer, { kind, status = 'OPEN', eventId, q } = {}) => {
     const filter = {};
     if (kind) filter.kind = String(kind).toUpperCase();
     if (status && status !== 'ALL') filter.status = String(status);
-    if (eventId && mongoose.isValidObjectId(eventId)) filter.eventId = eventId;
+    // Reports filed before the yatra page finished loading have no event: keep them in every list
+    if (eventId && mongoose.isValidObjectId(eventId)) filter.$and = [{ $or: [{ eventId }, { eventId: { $exists: false } }, { eventId: null }] }];
     if (q) {
         const rx = new RegExp(String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 50), 'i');
         filter.$or = [{ personName: rx }, { description: rx }, { clothes: rx }, { lastSeenAt: rx }, { currentlyAt: rx }];
