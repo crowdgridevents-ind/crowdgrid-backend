@@ -2,7 +2,7 @@ name: Keep the API awake
 
 # Render's free plan puts the API to sleep after 15 minutes without requests, and the next
 # visitor then waits 30 to 60 seconds while it starts again. A light request to /health every
-# 10 minutes keeps it awake. One always-on free service uses about 744 of the 750 free
+# 10 minutes keeps it awake, and reading the event lists keeps their cache warm. One always-on free service uses about 744 of the 750 free
 # instance hours a month, so do not add a second free service to the same workspace.
 # GitHub may run scheduled jobs a few minutes late; it pauses them after 60 days without commits.
 on:
@@ -22,3 +22,8 @@ jobs:
             echo "try $i: HTTP ${code:-none}, retrying"; sleep 10
           done
           echo "::warning::API did not answer /health with 200"
+      - name: Refresh the cached event lists
+        run: |
+          for path in /api/events '/api/events?kind=YATRA' '/api/events?kind=PUBLIC'; do
+            curl -s -o /dev/null -w "$path %{http_code} %{time_total}s\n" --compressed --max-time 60 "https://crowdgrid-backend-o5fh.onrender.com$path" || true
+          done
